@@ -86,6 +86,15 @@ export interface CalcularOutput {
    * serializa.
    */
   nomesPorAlvoId: Record<string, string>;
+  /**
+   * Percentual-alvo (`AlvoVigente.percentualBps`, em bps) de TODO alvo
+   * vigente, indexado por `alvoId` — mesmo padrão/motivo de `nomesPorAlvoId`
+   * acima: `resultado.fila` inclui alvos sem fatia em `divisao`, e o motor
+   * não devolve `percentualBps` de volta em `ResultadoMotor` (ele só entra
+   * como entrada, via `contexto.alvos`), então precisa ser exposto aqui para
+   * a UI não perder o dado.
+   */
+  percentuaisAlvoPorAlvoId: Record<string, number>;
 }
 
 export interface RegistrarAporteInput {
@@ -555,6 +564,9 @@ export async function calcular(input: CalcularInput): Promise<CalcularOutput> {
   const nomePorAlvoId = new Map(contexto.alvos.map((a) => [a.alvoId, a.nome]));
   const sugestao = resultado.divisao.map((linha) => paraLinhaAporte(linha, nomePorAlvoId));
   const nomesPorAlvoId = Object.fromEntries(nomePorAlvoId);
+  const percentuaisAlvoPorAlvoId = Object.fromEntries(
+    contexto.alvos.map((a) => [a.alvoId, a.percentualBps]),
+  );
 
   return {
     resultado,
@@ -565,6 +577,7 @@ export async function calcular(input: CalcularInput): Promise<CalcularOutput> {
     trocoAnteriorIncluidoCentavos,
     sugestao,
     nomesPorAlvoId,
+    percentuaisAlvoPorAlvoId,
   };
 }
 

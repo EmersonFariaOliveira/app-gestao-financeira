@@ -589,6 +589,77 @@ describe("aporte-service", () => {
       expect(calculo.nomesPorAlvoId.constructor).toBe(Object);
       expect(JSON.parse(JSON.stringify(calculo.nomesPorAlvoId))).toEqual(calculo.nomesPorAlvoId);
     });
+
+    it("calcular() retorna percentuaisAlvoPorAlvoId (percentual_alvo_bps de TODO alvo vigente), mesmo padrão de nomesPorAlvoId, inclusive para o alvo sem fatia em sugestao/divisao", async () => {
+      const alvoAcima = await prisma.alvo.create({
+        data: { nome: "WRLD11", percentual_alvo_bps: 2000, vigencia_inicio: new Date("2026-01-01") },
+      });
+      const alvoAbaixo = await prisma.alvo.create({
+        data: { nome: "Pós-fixado", percentual_alvo_bps: 8000, vigencia_inicio: new Date("2026-01-01") },
+      });
+
+      const sessao = await prisma.sessao_import.create({
+        data: {
+          mes_referencia: "2026-07",
+          data_export: new Date("2026-07-28"),
+          status: "VIGENTE",
+          instituicoes: JSON.stringify(["Itaú"]),
+        },
+      });
+
+      await prisma.posicao.createMany({
+        data: [
+          {
+            sessao_import_id: sessao.id,
+            chave_export: "WRLD11-CHAVE",
+            instituicao: "Itaú",
+            quantidade: "100",
+            patrimonio_hoje_centavos: 900_000,
+            tipo_grupo: "ETF",
+            data_ultima_cotacao: new Date("2026-07-28"),
+          },
+          {
+            sessao_import_id: sessao.id,
+            chave_export: "Tesouro Selic 2029",
+            instituicao: "Itaú",
+            quantidade: "1000.00",
+            patrimonio_hoje_centavos: 100_000,
+            tipo_grupo: "TESOURO_DIRETO",
+            data_ultima_cotacao: new Date("2026-07-28"),
+          },
+        ],
+      });
+
+      await prisma.ativo_mapeado.createMany({
+        data: [
+          { chave_export: "WRLD11-CHAVE", alvo_id: alvoAcima.id, fora_da_carteira: false },
+          { chave_export: "Tesouro Selic 2029", alvo_id: alvoAbaixo.id, fora_da_carteira: false },
+        ],
+      });
+
+      const calculo = await aporteService.calcular({
+        valorCentavos: 50_000,
+        incluirDividendos: false,
+        incluirTroco: false,
+        aporteMinimoCentavos: 100,
+      });
+
+      // Sanity: alvoAcima de fato não recebe fatia (déficit <= 0), mas ainda
+      // assim precisa ter seu percentual-alvo exposto abaixo.
+      expect(calculo.sugestao.some((l) => l.alvo_id === alvoAcima.id)).toBe(false);
+
+      expect(calculo.percentuaisAlvoPorAlvoId).toEqual({
+        [alvoAcima.id]: 2000,
+        [alvoAbaixo.id]: 8000,
+      });
+
+      // Shape serializável: objeto plano (não Map), mesma garantia de nomesPorAlvoId.
+      expect(calculo.percentuaisAlvoPorAlvoId).not.toBeInstanceOf(Map);
+      expect(calculo.percentuaisAlvoPorAlvoId.constructor).toBe(Object);
+      expect(JSON.parse(JSON.stringify(calculo.percentuaisAlvoPorAlvoId))).toEqual(
+        calculo.percentuaisAlvoPorAlvoId,
+      );
+    });
   });
 
   describe("alvo removido (zumbi): removerAlvo recusa a remoção enquanto houver ativo_mapeado vinculado, fechando o bug que corrompia o déficit dos alvos ativos", () => {
