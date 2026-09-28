@@ -82,6 +82,7 @@ interface LinhaCombinada {
   nome: string;
   valorAtualCentavos: number;
   percentualAtualBps: number;
+  percentualAlvoBps: number;
   deficitCentavos: number;
   valorSugeridoCentavos: number;
   origem: LinhaDivisao["origem"] | undefined;
@@ -144,6 +145,7 @@ export default function AportePage() {
     // `resultado.resultado.divisao`. Ver `CalcularOutput.nomesPorAlvoId`
     // (src/services/aporte-service.ts) para o porquê.
     const nomePorAlvoId = new Map(Object.entries(resultado.nomesPorAlvoId));
+    const percentualAlvoPorAlvoId = new Map(Object.entries(resultado.percentuaisAlvoPorAlvoId));
     const divisaoPorAlvoId = new Map(resultado.resultado.divisao.map((l) => [l.alvoId, l]));
     return resultado.resultado.fila.map((item) => {
       const linhaDivisao = divisaoPorAlvoId.get(item.alvoId);
@@ -152,6 +154,7 @@ export default function AportePage() {
         nome: nomePorAlvoId.get(item.alvoId) ?? item.alvoId,
         valorAtualCentavos: item.valorAtualCentavos,
         percentualAtualBps: item.percentualAtualBps,
+        percentualAlvoBps: percentualAlvoPorAlvoId.get(item.alvoId) ?? 0,
         deficitCentavos: item.deficitCentavos,
         valorSugeridoCentavos: linhaDivisao?.valorCentavos ?? 0,
         origem: linhaDivisao?.origem,
@@ -302,6 +305,7 @@ export default function AportePage() {
   const filaOrdenada = useSortableRows(linhasCombinadas, {
     nome: (l) => l.nome,
     percentualAtualBps: (l) => l.percentualAtualBps,
+    percentualAlvoBps: (l) => l.percentualAlvoBps,
     deficitCentavos: (l) => l.deficitCentavos,
     origem: (l) => l.origem ?? "",
   });
@@ -469,6 +473,12 @@ export default function AportePage() {
                       % atual
                     </SortableTableHead>
                     <SortableTableHead
+                      sortDirection={filaOrdenada.sortDirectionFor("percentualAlvoBps")}
+                      onSort={() => filaOrdenada.toggleSort("percentualAlvoBps")}
+                    >
+                      % alvo
+                    </SortableTableHead>
+                    <SortableTableHead
                       sortDirection={filaOrdenada.sortDirectionFor("deficitCentavos")}
                       onSort={() => filaOrdenada.toggleSort("deficitCentavos")}
                     >
@@ -499,6 +509,7 @@ export default function AportePage() {
                           )}
                         </TableCell>
                         <TableCell>{formatBps(linha.percentualAtualBps)}</TableCell>
+                        <TableCell>{formatBps(linha.percentualAlvoBps)}</TableCell>
                         <TableCell>{formatCentavosParaReais(linha.deficitCentavos)}</TableCell>
                         <TableCell>
                           <Input
