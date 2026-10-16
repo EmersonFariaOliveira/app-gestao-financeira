@@ -9,11 +9,21 @@
  * por quem monta `cotacoes` (nunca inclui esses alvos), não por este
  * módulo.
  *
- * Convenção adotada (documentada também em tests/motor/arredondamento.test.ts):
- * quando a sobra cria uma linha nova para o alvo de renda fixa (que não
- * tinha `LinhaDivisao` própria antes), a origem é `TRANSBORDO` — o
- * contrato não define uma origem específica para "troco de lote" e o tipo
- * `OrigemLinhaDivisao` só tem DEFICIT/TRANSBORDO/AJUSTE_USUARIO.
+ * Convenções adotadas (documentadas também em tests/motor/arredondamento.test.ts):
+ * - Linhas com origem `AJUSTE_USUARIO` NUNCA são arredondadas: o valor que o
+ *   usuário fixou (ex.: o que ele de fato executou na corretora) é preservado
+ *   intacto, sem `cotas`/`precoCentavos` e sem gerar sobra.
+ * - Destino da sobra: o primeiro alvo de renda fixa da fila (maior déficit)
+ *   que NÃO tenha linha `AJUSTE_USUARIO` (nem zerada) — o usuário fixou aquele
+ *   valor e a sobra nunca o altera. Se não houver destino elegível, a sobra
+ *   vai para `trocoCentavos`.
+ * - Quando a sobra cria uma linha nova para o alvo de renda fixa (que não
+ *   tinha `LinhaDivisao` própria antes), a origem é `TRANSBORDO` — o
+ *   contrato não define uma origem específica para "troco de lote" e o tipo
+ *   `OrigemLinhaDivisao` só tem DEFICIT/TRANSBORDO/AJUSTE_USUARIO. Se a sobra
+ *   for menor que `aporteMinimoCentavos`, a linha NÃO é criada (respeita a
+ *   regra 5) e a sobra vai para `trocoCentavos`. Se o destino já tem linha, a
+ *   sobra é somada normalmente.
  *
  * BUG REAL ENCONTRADO E CORRIGIDO (revisão T059 do calculista-aporte):
  * `CotacaoB3.precoCentavos` não era validado antes de `Math.floor(valor /
@@ -47,6 +57,7 @@ export function aplicarArredondamentoLote(
   divisaoOriginal: LinhaDivisao[],
   cotacoes: CotacaoB3[] | undefined,
   filaOrdenada: AlvoComputado[],
+  aporteMinimoCentavos: number,
 ): ResultadoArredondamento {
   if (!cotacoes || cotacoes.length === 0) {
     return { divisao: divisaoOriginal, trocoCentavos: 0 };
@@ -67,6 +78,8 @@ export function aplicarArredondamentoLote(
   for (const linha of divisao) {
     const preco = cotacaoPorAlvo.get(linha.alvoId);
     if (preco === undefined || linha.valorCentavos <= 0) continue;
+    // Valor fixado pelo usuário é intocável (ver cabeçalho): sem lote, sem sobra.
+    if (linha.origem === "AJUSTE_USUARIO") continue;
 
     const cotas = Math.floor(linha.valorCentavos / preco);
     const valorAjustado = cotas * preco;
@@ -80,18 +93,23 @@ export function aplicarArredondamentoLote(
   if (sobraTotal > 0) {
     // Regra 7: sobra vai para o alvo de renda fixa da fila com maior
     // déficit — a fila já está ordenada por déficit desc (regra 2), então
-    // o primeiro alvo com rendaFixa=true é exatamente esse.
-    const alvoRendaFixa = filaOrdenada.find((a) => a.rendaFixa);
+    // o primeiro alvo elegível com rendaFixa=true é exatamente esse. Alvos
+    // com linha AJUSTE_USUARIO (inclusive zerada) são pulados.
+    const alvosFixados = new Set(
+      divisao.filter((l) => l.origem === "AJUSTE_USUARIO").map((l) => l.alvoId),
+    );
+    const alvoRendaFixa = filaOrdenada.find((a) => a.rendaFixa && !alvosFixados.has(a.alvoId));
+    const existente = alvoRendaFixa
+      ? divisao.find((l) => l.alvoId === alvoRendaFixa.alvoId)
+      : undefined;
 
-    if (alvoRendaFixa) {
-      const existente = divisao.find((l) => l.alvoId === alvoRendaFixa.alvoId);
-      if (existente) {
-        existente.valorCentavos += sobraTotal;
-      } else {
-        divisao.push({ alvoId: alvoRendaFixa.alvoId, valorCentavos: sobraTotal, origem: "TRANSBORDO" });
-      }
+    if (alvoRendaFixa && existente) {
+      existente.valorCentavos += sobraTotal;
+    } else if (alvoRendaFixa && sobraTotal >= aporteMinimoCentavos) {
+      divisao.push({ alvoId: alvoRendaFixa.alvoId, valorCentavos: sobraTotal, origem: "TRANSBORDO" });
     } else {
-      // Sem alvo de renda fixa na fila: a sobra fica registrada para o mês seguinte.
+      // Sem destino elegível, ou sobra abaixo do mínimo para criar linha nova:
+      // fica registrada como troco para o mês seguinte.
       trocoCentavos = sobraTotal;
     }
   }
