@@ -120,7 +120,9 @@ describe("AportePage — coluna '% alvo' na fila de prioridade", () => {
 
     // SortableTableHead renderiza um <button> clicável dentro do <th> — o
     // handler de ordenação está no botão, não no <th> (columnheader) em si.
-    const botaoPercentualAlvo = screen.getByRole("button", { name: /% alvo/i });
+    // Existem dois "% alvo" (fila e simulação): escopo na tabela de fila.
+    const tabelaFilaCab = screen.getAllByRole("table")[0];
+    const botaoPercentualAlvo = within(tabelaFilaCab).getByRole("button", { name: /% alvo/i });
     fireEvent.click(botaoPercentualAlvo);
 
     // Escopo na tabela de fila (a primeira da página) — a segunda tabela
@@ -131,5 +133,69 @@ describe("AportePage — coluna '% alvo' na fila de prioridade", () => {
     const primeiraLinhaTexto = within(linhas[0]).getAllByRole("cell")[0].textContent;
     // Ordem asc por percentualAlvoBps: WRLD11 (20%) antes de Pós-fixado (80%).
     expect(primeiraLinhaTexto).toContain("WRLD11");
+  });
+});
+
+// Simulação com linhas (percentuais distintos da fila para não haver células ambíguas).
+const RESULTADO_COM_SIMULACAO: CalcularOutput = {
+  ...RESULTADO_BASE,
+  resultado: {
+    ...RESULTADO_BASE.resultado,
+    simulacaoDepois: [
+      { alvoId: "alvo-abaixo", percentualAntesBps: 1000, percentualDepoisBps: 1500, deficitDepoisCentavos: 650_000 },
+      { alvoId: "alvo-acima", percentualAntesBps: 9000, percentualDepoisBps: 8500, deficitDepoisCentavos: -650_000 },
+    ],
+  },
+};
+
+function tabelaSimulacao(): HTMLElement {
+  const tabela = screen
+    .getAllByRole("table")
+    .find((t) => within(t).queryByRole("columnheader", { name: /% depois/ }));
+  if (!tabela) throw new Error("Tabela de simulação não encontrada");
+  return tabela;
+}
+
+describe("AportePage — coluna '% alvo' na tabela de simulação", () => {
+  beforeEach(() => {
+    calcularMock.mockResolvedValue({ ok: true, data: RESULTADO_COM_SIMULACAO });
+  });
+
+  it("renderiza o cabeçalho '% alvo' depois de '% depois'", async () => {
+    await renderCalculada();
+
+    const cabecalhos = within(tabelaSimulacao())
+      .getAllByRole("columnheader")
+      .map((c) => c.textContent);
+    expect(cabecalhos.slice(0, 4)).toEqual(["Alvo", "% antes", "% depois", "% alvo"]);
+  });
+
+  it("mostra o % alvo formatado em cada linha da simulação", async () => {
+    await renderCalculada();
+
+    const linhas = within(tabelaSimulacao()).getAllByRole("row").slice(1);
+    const celulas = (nome: string) => {
+      const l = linhas.find((r) => within(r).queryByText(nome));
+      if (!l) throw new Error(`Linha ${nome} ausente`);
+      return within(l).getAllByRole("cell").map((c) => c.textContent);
+    };
+    const abaixo = celulas("Pós-fixado");
+    expect(abaixo.slice(0, 4)).toEqual(["Pós-fixado", "10,00%", "15,00%", "80,00%"]);
+    const acima = celulas("WRLD11");
+    expect(acima.slice(0, 4)).toEqual(["WRLD11", "90,00%", "85,00%", "20,00%"]);
+  });
+
+  it("ordena a simulação pelo % alvo (asc e depois desc)", async () => {
+    await renderCalculada();
+
+    const primeiraCelula = () =>
+      within(within(tabelaSimulacao()).getAllByRole("row")[1]).getAllByRole("cell")[0].textContent;
+
+    const botao = within(tabelaSimulacao()).getByRole("button", { name: /% alvo/i });
+    fireEvent.click(botao);
+    expect(primeiraCelula()).toBe("WRLD11"); // 20% antes de 80%
+
+    fireEvent.click(botao);
+    expect(primeiraCelula()).toBe("Pós-fixado");
   });
 });

@@ -312,6 +312,8 @@ export default function AportePage() {
   const simulacaoOrdenada = useSortableRows(resultado?.resultado.simulacaoDepois ?? [], {
     nome: (l) =>
       linhasCombinadas.find((c) => c.alvoId === l.alvoId)?.nome ?? l.alvoId,
+    percentualAlvoBps: (l) =>
+      linhasCombinadas.find((c) => c.alvoId === l.alvoId)?.percentualAlvoBps ?? 0,
     percentualAntesBps: (l) => l.percentualAntesBps,
     percentualDepoisBps: (l) => l.percentualDepoisBps,
     deficitDepoisCentavos: (l) => l.deficitDepoisCentavos,
@@ -618,6 +620,12 @@ export default function AportePage() {
                       % depois
                     </SortableTableHead>
                     <SortableTableHead
+                      sortDirection={simulacaoOrdenada.sortDirectionFor("percentualAlvoBps")}
+                      onSort={() => simulacaoOrdenada.toggleSort("percentualAlvoBps")}
+                    >
+                      % alvo
+                    </SortableTableHead>
+                    <SortableTableHead
                       sortDirection={simulacaoOrdenada.sortDirectionFor("deficitDepoisCentavos")}
                       onSort={() => simulacaoOrdenada.toggleSort("deficitDepoisCentavos")}
                     >
@@ -627,14 +635,14 @@ export default function AportePage() {
                 </TableHeader>
                 <TableBody>
                   {simulacaoOrdenada.sortedRows.map((linha) => {
-                    const nome =
-                      linhasCombinadas.find((l) => l.alvoId === linha.alvoId)?.nome ??
-                      linha.alvoId;
+                    const base = linhasCombinadas.find((l) => l.alvoId === linha.alvoId);
+                    const nome = base?.nome ?? linha.alvoId;
                     return (
                       <TableRow key={linha.alvoId}>
                         <TableCell>{nome}</TableCell>
                         <TableCell>{formatBps(linha.percentualAntesBps)}</TableCell>
                         <TableCell>{formatBps(linha.percentualDepoisBps)}</TableCell>
+                        <TableCell>{formatBps(base?.percentualAlvoBps ?? 0)}</TableCell>
                         <TableCell>
                           {formatCentavosParaReais(linha.deficitDepoisCentavos)}
                         </TableCell>
