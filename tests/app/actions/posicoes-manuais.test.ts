@@ -127,7 +127,8 @@ describe("actions/posicoes-manuais", () => {
     it("permite alvoId ausente (posição nasce pendente de vínculo) e delega ao serviço", async () => {
       criarPosicaoManualMock.mockResolvedValue({ id: "pm-1", alvoId: null });
 
-      const { alvoId: _alvoId, ...inputSemAlvo } = inputValido;
+      const inputSemAlvo: Partial<typeof inputValido> = { ...inputValido };
+      delete inputSemAlvo.alvoId;
       const resultado = await criarPosicaoManual(inputSemAlvo as typeof inputValido);
 
       expect(resultado.ok).toBe(true);
