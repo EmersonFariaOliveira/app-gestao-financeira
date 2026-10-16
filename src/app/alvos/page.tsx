@@ -54,6 +54,7 @@ import {
 import { TagBadge } from "@/components/ui/tag-badge";
 import { formatBps, parseDecimalParaCentavos } from "@/core/money";
 import { useSortableRows } from "@/hooks/use-sortable-rows";
+import { normalizarBusca } from "@/lib/busca";
 import type { AlvoComContagemDto, ListarAlvosOutput } from "@/services/alvo-service";
 
 /**
@@ -79,15 +80,6 @@ function bpsParaTextoEditavel(bps: number): string {
   const parteInteira = Math.trunc(abs / 100);
   const parteDecimal = abs % 100;
   return `${negativo ? "-" : ""}${parteInteira},${String(parteDecimal).padStart(2, "0")}`;
-}
-
-/** Normaliza para busca: minúsculas, sem acentos e sem espaços nas pontas (só exibição). */
-function normalizarBusca(texto: string): string {
-  return texto
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-    .trim();
 }
 
 type FaseCarregamento = "carregando" | "erro" | "pronto";
