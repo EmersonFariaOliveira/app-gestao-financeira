@@ -93,6 +93,9 @@ export default function DividendosPage() {
   const [ativos, setAtivos] = useState<AtivoConhecido[]>([]);
   const [lancamentos, setLancamentos] = useState<DividendoDto[]>([]);
   const [totalDisponivelCentavos, setTotalDisponivelCentavos] = useState(0);
+  // Total lançado (disponíveis + utilizados) conforme o filtro atual — calculado
+  // pelo service; a UI apenas exibe.
+  const [totalLancadoFiltroCentavos, setTotalLancadoFiltroCentavos] = useState(0);
 
   const [filtroMes, setFiltroMes] = useState(mesAtualYYYYMM());
   const [verTodos, setVerTodos] = useState(false);
@@ -138,6 +141,7 @@ export default function DividendosPage() {
     setAtivos(respAtivos.data);
     setLancamentos(respDividendos.data.lancamentos);
     setTotalDisponivelCentavos(respDividendos.data.totalDisponivelCentavos);
+    setTotalLancadoFiltroCentavos(respDividendos.data.totalLancadoFiltroCentavos);
     setNovoAtivo((atual) => atual || respAtivos.data[0]?.chaveExport || "");
     setFase("pronto");
   }, []);
@@ -351,7 +355,8 @@ export default function DividendosPage() {
           <CardTitle>Lançamentos</CardTitle>
           <CardDescription>
             Lista filtrada por mês de referência — apenas exibição; não afeta o total
-            disponível acima.
+            disponível acima. O total lançado abaixo soma todos os lançamentos do filtro,
+            inclusive os já utilizados.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -374,6 +379,12 @@ export default function DividendosPage() {
             >
               {verTodos ? "Filtrar por mês" : "Ver todos os meses"}
             </Button>
+            <p className="ml-auto text-sm text-muted-foreground">
+              {verTodos ? "Total lançado (todos os meses)" : `Total lançado em ${filtroMes}`}:{" "}
+              <span className="text-base font-heading font-semibold text-foreground">
+                {formatCentavosParaReais(totalLancadoFiltroCentavos)}
+              </span>
+            </p>
           </div>
 
           {lancamentos.length === 0 ? (
