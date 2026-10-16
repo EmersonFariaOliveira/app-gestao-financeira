@@ -489,7 +489,7 @@ function CardConsolidado({ dados }: { dados: RendimentoOutput }) {
           <p className="text-xs text-muted-foreground">
             Nota: ainda não há período anterior para comparação — os dois números acima
             coincidem porque ambos vêm da única sessão de import disponível (o rendimento
-            acumulado desde o início e o rendimento "no período selecionado" são, neste caso,
+            acumulado desde o início e o rendimento &ldquo;no período selecionado&rdquo; são, neste caso,
             o mesmo cálculo).
           </p>
         )}
