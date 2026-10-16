@@ -244,6 +244,73 @@ describe("dividendo-service", () => {
     });
   });
 
+  describe("listarDividendos — totalLancadoFiltroCentavos", () => {
+    async function semear() {
+      await criarAtivoConhecido("PRIO3");
+      await criarAtivoConhecido("VALE3");
+      const aporte = await criarAporteQualquer();
+      // 2026-05: 1000 disponível + 4000 utilizado
+      await prisma.dividendo.create({
+        data: { chave_export: "PRIO3", mes_referencia: "2026-05", valor_centavos: 1_000 },
+      });
+      await prisma.dividendo.create({
+        data: {
+          chave_export: "VALE3",
+          mes_referencia: "2026-05",
+          valor_centavos: 4_000,
+          aporte_id: aporte.id,
+        },
+      });
+      // 2026-07: 250 disponível
+      await prisma.dividendo.create({
+        data: { chave_export: "PRIO3", mes_referencia: "2026-07", valor_centavos: 250 },
+      });
+    }
+
+    it("com filtro de mês soma apenas os lançamentos daquele mês", async () => {
+      await semear();
+      const maio = await dividendoService.listarDividendos({ mes: "2026-05" });
+      expect(maio.totalLancadoFiltroCentavos).toBe(5_000);
+      const julho = await dividendoService.listarDividendos({ mes: "2026-07" });
+      expect(julho.totalLancadoFiltroCentavos).toBe(250);
+    });
+
+    it("sem filtro soma todos os meses (disponíveis + utilizados)", async () => {
+      await semear();
+      const todos = await dividendoService.listarDividendos();
+      expect(todos.totalLancadoFiltroCentavos).toBe(5_250);
+    });
+
+    it("soma disponíveis e utilizados juntos, ao contrário do total disponível", async () => {
+      await semear();
+      const maio = await dividendoService.listarDividendos({ mes: "2026-05" });
+      expect(maio.totalLancadoFiltroCentavos).toBe(5_000);
+      // disponível global: 1000 (maio) + 250 (julho); o utilizado não conta.
+      expect(maio.totalDisponivelCentavos).toBe(1_250);
+    });
+
+    it("mês sem lançamentos retorna 0 (e banco vazio também)", async () => {
+      const vazio = await dividendoService.listarDividendos();
+      expect(vazio.totalLancadoFiltroCentavos).toBe(0);
+
+      await semear();
+      const outro = await dividendoService.listarDividendos({ mes: "2030-01" });
+      expect(outro.lancamentos).toEqual([]);
+      expect(outro.totalLancadoFiltroCentavos).toBe(0);
+    });
+
+    it("totalDisponivelCentavos permanece global independente do filtro", async () => {
+      await semear();
+      const semFiltro = await dividendoService.listarDividendos();
+      const maio = await dividendoService.listarDividendos({ mes: "2026-05" });
+      const julho = await dividendoService.listarDividendos({ mes: "2026-07" });
+      const vazio = await dividendoService.listarDividendos({ mes: "2030-01" });
+      for (const l of [semFiltro, maio, julho, vazio]) {
+        expect(l.totalDisponivelCentavos).toBe(1_250);
+      }
+    });
+  });
+
   describe("editarDividendo / excluirDividendo — imutabilidade do utilizado", () => {
     it("edição de dividendo disponível funciona normalmente", async () => {
       await criarAtivoConhecido("PRIO3");
