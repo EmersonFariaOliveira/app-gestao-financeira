@@ -1905,3 +1905,113 @@ describe("aporte-service", () => {
     },
   );
 });
+
+describe("aporte-service — registrarAporte grava Σ executado", () => {
+  async function prepararCalculo(dividendo = 0) {
+    await criarCenarioSemPendencia();
+    if (dividendo > 0) {
+      await prisma.dividendo.create({
+        data: { chave_export: "PRIO3", mes_referencia: "2026-07", valor_centavos: dividendo },
+      });
+    }
+    return aporteService.calcular({
+      valorCentavos: 100_000,
+      incluirDividendos: dividendo > 0,
+      incluirTroco: false,
+      aporteMinimoCentavos: 100,
+    });
+  }
+
+  function executadoCom(calculo: Awaited<ReturnType<typeof prepararCalculo>>, delta: number) {
+    const executado = calculo.sugestao.map((l) => ({ ...l }));
+    executado[0].valor_centavos += delta;
+    return executado;
+  }
+
+  async function registrar(
+    calculo: Awaited<ReturnType<typeof prepararCalculo>>,
+    executado: ReturnType<typeof executadoCom>,
+  ) {
+    return aporteService.registrarAporte({
+      sessaoImportId: calculo.sessaoImportId,
+      sugestao: calculo.sugestao,
+      executado,
+      // ignorado pelo service: o total gravado é Σ executado
+      valorTotalCentavos: calculo.valorTotalCentavos,
+      valorDividendosCentavos: calculo.valorDividendosCentavos,
+      trocoCentavos: calculo.resultado.trocoCentavos,
+      dividendosIncluidosIds: calculo.dividendosIncluidosIds,
+    });
+  }
+
+  it.each([
+    ["abaixo do total", -5_000],
+    ["igual ao total", 0],
+    ["acima do total", 3_000],
+  ])("executado %s: valor_total_centavos = Σ executado", async (_nome, delta) => {
+    const calculo = await prepararCalculo();
+    expect(calculo.valorTotalCentavos).toBe(100_000);
+    const executado = executadoCom(calculo, delta);
+    const { aporteId } = await registrar(calculo, executado);
+
+    const aporte = await prisma.aporte.findUniqueOrThrow({ where: { id: aporteId } });
+    expect(aporte.valor_total_centavos).toBe(100_000 + delta);
+    expect(JSON.parse(aporte.sugestao)).toEqual(calculo.sugestao);
+    expect(aporte.troco_centavos).toBe(calculo.resultado.trocoCentavos);
+  });
+
+  it("dividendos incluídos continuam marcados como usados mesmo com executado menor que o total", async () => {
+    const calculo = await prepararCalculo(4_000);
+    expect(calculo.dividendosIncluidosIds).toHaveLength(1);
+    const { aporteId } = await registrar(calculo, executadoCom(calculo, -10_000));
+
+    const aporte = await prisma.aporte.findUniqueOrThrow({ where: { id: aporteId } });
+    expect(aporte.valor_total_centavos).toBe(104_000 - 10_000);
+    expect(aporte.valor_dividendos_centavos).toBe(4_000);
+    const divs = await prisma.dividendo.findMany();
+    expect(divs.every((d) => d.aporte_id === aporteId)).toBe(true);
+  });
+
+  it("erro quando Σ executado < dividendos incluídos; nada é gravado", async () => {
+    const calculo = await prepararCalculo(4_000);
+    const executado = calculo.sugestao.map((l) => ({ ...l, valor_centavos: 0 }));
+    executado[0].valor_centavos = 3_999;
+
+    await expect(registrar(calculo, executado)).rejects.toThrow(
+      /Executado menor que os dividendos incluídos/,
+    );
+    expect(await prisma.aporte.count()).toBe(0);
+    expect((await prisma.dividendo.findMany()).every((d) => d.aporte_id === null)).toBe(true);
+  });
+
+  it("Σ executado == dividendos é aceito", async () => {
+    const calculo = await prepararCalculo(4_000);
+    const executado = calculo.sugestao.map((l) => ({ ...l, valor_centavos: 0 }));
+    executado[0].valor_centavos = 4_000;
+    const { aporteId } = await registrar(calculo, executado);
+    const aporte = await prisma.aporte.findUniqueOrThrow({ where: { id: aporteId } });
+    expect(aporte.valor_total_centavos).toBe(4_000);
+  });
+
+  it("erro quando Σ executado <= 0", async () => {
+    const calculo = await prepararCalculo();
+    const executado = calculo.sugestao.map((l) => ({ ...l, valor_centavos: 0 }));
+    await expect(registrar(calculo, executado)).rejects.toThrow(/total executado deve ser > 0/);
+    await expect(registrar(calculo, [])).rejects.toThrow(/total executado deve ser > 0/);
+    expect(await prisma.aporte.count()).toBe(0);
+  });
+
+  it.each([
+    ["negativo", -1],
+    ["fracionário", 10.5],
+    ["NaN", Number.NaN],
+  ])("linha de executado %s: erro de valor_centavos inválido e nada gravado", async (_n, valor) => {
+    const calculo = await prepararCalculo();
+    const executado = executadoCom(calculo, 0);
+    executado[1] = { ...executado[1], valor_centavos: valor };
+    await expect(registrar(calculo, executado)).rejects.toThrow(
+      /registrarAporte: valor_centavos inválido para o alvo/,
+    );
+    expect(await prisma.aporte.count()).toBe(0);
+  });
+});

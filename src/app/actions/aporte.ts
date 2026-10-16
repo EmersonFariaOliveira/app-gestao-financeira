@@ -128,8 +128,8 @@ export async function registrarAporte(
       erro: "Informe ao menos uma linha de execução antes de registrar.",
     };
   }
-  if (!Number.isInteger(input.valorTotalCentavos) || input.valorTotalCentavos <= 0) {
-    return { ok: false, erro: "Valor total do aporte inválido." };
+  if (!input.executado.every((l) => Number.isInteger(l.valor_centavos) && l.valor_centavos >= 0)) {
+    return { ok: false, erro: "Valor executado inválido." };
   }
 
   try {

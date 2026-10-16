@@ -309,6 +309,7 @@ A visão de 10 segundos: "como estou vs. onde deveria estar".
 - Opção *"incluir R$ X de dividendos ainda não utilizados"* — soma ao valor do aporte e marca os dividendos como utilizados ao registrar.
 - Output: fila de prioridade com déficit de cada alvo e a divisão sugerida em R$.
 - Cada linha editável (zerar/alterar) com redistribuição automática do restante.
+- Diálogo de registro do executado: resumo ao vivo *total considerado × executado × não executado*; o aporte é gravado com o valor **executado** (Σ das linhas), e o botão de confirmar exibe esse valor. Executado abaixo do total: a diferença sai do valor digitado e, se maior que ele, do troco anterior incluído (dividendos incluídos contam como totalmente usados; nada vira troco). Executado acima do total: o excedente conta como valor digitado a mais. Executado menor que os dividendos incluídos: registro bloqueado até desmarcar os dividendos.
 - Arredondamento por lote aplicado a ativos B3 (cotas inteiras + destino do troco visível).
 - Simulação do "depois": como fica a alocação se o aporte for executado como sugerido.
 - Botão "registrar como executado" → grava sugerido + executado no snapshot e, silenciosamente, gera as pendências de incremento de valor investido (seção 5.2) para os alvos elegíveis — sem ação extra do usuário nesse momento; elas só aparecem na próxima tela de import (6.9).
@@ -370,6 +371,7 @@ Aparece dentro do fluxo de import (6.2), depois do parse do CSV e antes de confi
 | Ativos legados sem alvo | Marcador "Fora da carteira alvo": excluídos da base de % e do aporte, exibidos à parte |
 | Aporte maior que a soma dos déficits | Excedente distribuído proporcionalmente aos percentuais-alvo |
 | Ajuste do usuário vs. arredondamento por lote | Ajuste prevalece: linha fixada não é arredondada nem recebe troco (reflete o que foi executado na corretora) |
+| Executado diferente do sugerido | Ajuste do executado é feito no diálogo de registro, não na calculadora; o aporte é gravado com Σ executado (diferença sai/entra no valor digitado; dividendos incluídos contam como usados; nada vira troco), com confirmação exibindo o valor |
 | Dividendo não utilizado | Permanece disponível nos meses seguintes; ao entrar num aporte, ganha `aporte_id` e sai da oferta (sem dupla contagem) |
 | Origem do `mes_referencia` | Data das posições (data_export), não do upload; editável no preview |
 | Calculadora com vínculos pendentes | Bloqueada até resolver — pendência distorceria os déficits |

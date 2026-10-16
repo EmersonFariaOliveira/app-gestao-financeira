@@ -96,7 +96,7 @@ Registro de um cálculo + execução declarada. Amarrado **permanentemente** à 
 |---|---|---|
 | id | String @id | cuid |
 | sessao_import_id | String (FK → sessao_import) | sessão vigente no momento do cálculo; NUNCA re-vinculado se ela for substituída |
-| valor_total_centavos | Int | > 0; valor digitado + dividendos incluídos + troco anterior incluído |
+| valor_total_centavos | Int | > 0; Σ `executado` (o que foi de fato investido). Aportes registrados antes desta regra guardam o total considerado (valor digitado + dividendos incluídos + troco anterior incluído) |
 | valor_dividendos_centavos | Int | ≥ 0; parcela vinda de dividendos |
 | sugestao | String | JSON `LinhaAporte[]` — o que o motor sugeriu |
 | executado | String | JSON `LinhaAporte[]` — o que o usuário declarou ter feito (valores reais da ordem; cotação defasada aceita) |

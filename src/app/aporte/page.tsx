@@ -280,7 +280,6 @@ export default function AportePage() {
         sessaoImportId: resultado.sessaoImportId,
         sugestao: resultado.sugestao,
         executado,
-        valorTotalCentavos: resultado.valorTotalCentavos,
         valorDividendosCentavos: resultado.valorDividendosCentavos,
         trocoCentavos: resultado.resultado.trocoCentavos,
         dividendosIncluidosIds: resultado.dividendosIncluidosIds,
@@ -318,6 +317,33 @@ export default function AportePage() {
     percentualDepoisBps: (l) => l.percentualDepoisBps,
     deficitDepoisCentavos: (l) => l.deficitDepoisCentavos,
   });
+
+  // Resumo do diálogo de execução (soma em centavos inteiros; só exibição/validação de UI).
+  const executadoCentavos: number | null = (() => {
+    if (!resultado) return null;
+    let soma = 0;
+    for (const linha of resultado.sugestao) {
+      const texto = executadoTextos[linha.alvo_id] ?? "";
+      try {
+        soma += parseDecimalParaCentavos(texto);
+      } catch {
+        return null;
+      }
+    }
+    return soma;
+  })();
+  const digitadoCentavos: number | null = (() => {
+    try {
+      return parseDecimalParaCentavos(valorAporteTexto);
+    } catch {
+      return null;
+    }
+  })();
+  const dividendosAbaixo =
+    resultado !== null &&
+    executadoCentavos !== null &&
+    resultado.valorDividendosCentavos > 0 &&
+    executadoCentavos < resultado.valorDividendosCentavos;
 
   if (fase === "carregando") {
     return (
@@ -705,10 +731,79 @@ export default function AportePage() {
                         </p>
                       )}
                     </div>
+                    <div className="flex flex-col gap-1 rounded-md border p-3 text-sm">
+                      <div className="flex justify-between">
+                        <span>Total considerado</span>
+                        <span>{formatCentavosParaReais(resultado.valorTotalCentavos)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Executado</span>
+                        <span>
+                          {executadoCentavos === null
+                            ? "—"
+                            : formatCentavosParaReais(executadoCentavos)}
+                        </span>
+                      </div>
+                      {executadoCentavos !== null &&
+                        executadoCentavos < resultado.valorTotalCentavos && (
+                          <>
+                            <div className="flex justify-between">
+                              <span>Não executado</span>
+                              <span>
+                                {formatCentavosParaReais(
+                                  resultado.valorTotalCentavos - executadoCentavos,
+                                )}
+                              </span>
+                            </div>
+                            <p className="text-muted-foreground">
+                              O aporte será registrado como{" "}
+                              {formatCentavosParaReais(executadoCentavos)}. Os{" "}
+                              {formatCentavosParaReais(
+                                resultado.valorTotalCentavos - executadoCentavos,
+                              )}{" "}
+                              saem do valor digitado
+                              {digitadoCentavos !== null &&
+                                digitadoCentavos >=
+                                  resultado.valorTotalCentavos - executadoCentavos &&
+                                ` (${formatCentavosParaReais(digitadoCentavos)} → ${formatCentavosParaReais(
+                                  digitadoCentavos -
+                                    (resultado.valorTotalCentavos - executadoCentavos),
+                                )})`}
+                              {resultado.valorDividendosCentavos > 0 &&
+                                "; os dividendos contam como totalmente usados"}
+                              .
+                            </p>
+                          </>
+                        )}
+                      {executadoCentavos !== null &&
+                        executadoCentavos > resultado.valorTotalCentavos && (
+                          <p className="text-muted-foreground">
+                            Executado{" "}
+                            {formatCentavosParaReais(
+                              executadoCentavos - resultado.valorTotalCentavos,
+                            )}{" "}
+                            acima do total — o aporte será registrado como{" "}
+                            {formatCentavosParaReais(executadoCentavos)}.
+                          </p>
+                        )}
+                      {dividendosAbaixo && (
+                        <p role="alert" className="text-destructive">
+                          Executado menor que os dividendos incluídos — desmarque os dividendos
+                          e recalcule.
+                        </p>
+                      )}
+                    </div>
                     <DialogFooter>
                       <DialogClose render={<Button variant="outline" />}>Cancelar</DialogClose>
-                      <Button onClick={handleConfirmarRegistro} disabled={registrando}>
-                        {registrando ? "Registrando…" : "Confirmar registro"}
+                      <Button
+                        onClick={handleConfirmarRegistro}
+                        disabled={registrando || executadoCentavos === null || dividendosAbaixo}
+                      >
+                        {registrando
+                          ? "Registrando…"
+                          : executadoCentavos === null
+                            ? "Confirmar registro"
+                            : `Confirmar registro de ${formatCentavosParaReais(executadoCentavos)}`}
                       </Button>
                     </DialogFooter>
                   </DialogContent>

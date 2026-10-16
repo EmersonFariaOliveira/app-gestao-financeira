@@ -199,3 +199,107 @@ describe("AportePage — coluna '% alvo' na tabela de simulação", () => {
     expect(primeiraCelula()).toBe("Pós-fixado");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Diálogo "Confirmar execução do aporte": resumo ao vivo Total x Executado.
+// Total considerado = 500,00 (sugestão de uma única linha de 500,00).
+// ---------------------------------------------------------------------------
+describe("AportePage — diálogo de confirmação de execução", () => {
+  async function abrirDialogo(data: CalcularOutput = RESULTADO_BASE) {
+    calcularMock.mockResolvedValue({ ok: true, data });
+    await renderCalculada();
+    fireEvent.click(screen.getByRole("button", { name: "Registrar como executado" }));
+    return screen.findByRole("dialog");
+  }
+
+  function digitarExecutado(valor: string) {
+    fireEvent.change(screen.getByLabelText(/Pós-fixado — sugerido/), { target: { value: valor } });
+  }
+
+  const botaoConfirmar = (dialogo: HTMLElement) =>
+    within(dialogo).getByRole("button", { name: /Confirmar registro/ }) as HTMLButtonElement;
+
+  it("Y == X: mostra só Total e Executado, sem 'Não executado' nem 'acima'", async () => {
+    const d = await abrirDialogo();
+    expect(within(d).getByText("Total considerado")).toBeTruthy();
+    expect(within(d).getByText("Executado")).toBeTruthy();
+    expect(within(d).queryByText("Não executado")).toBeNull();
+    expect(d.textContent).not.toMatch(/acima do total/);
+    expect(botaoConfirmar(d).textContent).toMatch(/Confirmar registro de R\$\s*500,00/);
+    expect(botaoConfirmar(d).disabled).toBe(false);
+  });
+
+  it("Y < X: mostra 'Não executado' e o aviso digitado -> digitado-D", async () => {
+    const d = await abrirDialogo();
+    digitarExecutado("400,00");
+
+    expect(within(d).getByText("Não executado")).toBeTruthy();
+    expect(d.textContent).toMatch(/Não executado\s*R\$\s*100,00/);
+    expect(d.textContent).toMatch(/O aporte será registrado como R\$\s*400,00/);
+    expect(d.textContent).toMatch(/Os R\$\s*100,00 saem do valor digitado \(R\$\s*500,00 → R\$\s*400,00\)/);
+    expect(d.textContent).not.toMatch(/dividendos contam/);
+    expect(botaoConfirmar(d).textContent).toMatch(/Confirmar registro de R\$\s*400,00/);
+    expect(botaoConfirmar(d).disabled).toBe(false);
+  });
+
+  it("Y < X com dividendos incluídos: acrescenta o trecho dos dividendos", async () => {
+    const d = await abrirDialogo({ ...RESULTADO_BASE, valorDividendosCentavos: 10_000 });
+    digitarExecutado("400,00");
+    expect(d.textContent).toMatch(/dividendos contam como totalmente usados/);
+  });
+
+  it("Y > X: mostra 'Executado R$ D acima do total'", async () => {
+    const d = await abrirDialogo();
+    digitarExecutado("600,00");
+    expect(d.textContent).toMatch(/Executado R\$\s*100,00\s*acima do total/);
+    expect(d.textContent).toMatch(/registrado como R\$\s*600,00/);
+    expect(within(d).queryByText("Não executado")).toBeNull();
+    expect(botaoConfirmar(d).textContent).toMatch(/Confirmar registro de R\$\s*600,00/);
+  });
+
+  it("Y < dividendos: erro e confirmar desabilitado", async () => {
+    const d = await abrirDialogo({ ...RESULTADO_BASE, valorDividendosCentavos: 10_000 });
+    digitarExecutado("50,00");
+    expect(within(d).getByRole("alert").textContent).toMatch(
+      /Executado menor que os dividendos incluídos/,
+    );
+    expect(botaoConfirmar(d).disabled).toBe(true);
+  });
+
+  it("campo inválido: Executado '—' e confirmar desabilitado", async () => {
+    const d = await abrirDialogo();
+    digitarExecutado("abc");
+    expect(d.textContent).toMatch(/Executado\s*—/);
+    expect(botaoConfirmar(d).disabled).toBe(true);
+    expect(botaoConfirmar(d).textContent).toBe("Confirmar registro");
+  });
+
+  it("confirmar envia o executado digitado e não depende do total", async () => {
+    registrarAporteMock.mockResolvedValue({ ok: true, data: { aporteId: "ap-1" } });
+    const d = await abrirDialogo();
+    digitarExecutado("400,00");
+    fireEvent.click(botaoConfirmar(d));
+    await vi.waitFor(() => expect(registrarAporteMock).toHaveBeenCalledTimes(1));
+    expect(registrarAporteMock.mock.calls[0][0].executado[0].valor_centavos).toBe(40_000);
+  });
+
+  it("não executado maior que o valor digitado: aviso sem o trecho '(digitado → ...)'", async () => {
+    const d = await abrirDialogo({
+      ...RESULTADO_BASE,
+      valorTotalCentavos: 80_000,
+      sugestao: [{ ...RESULTADO_BASE.sugestao[0], valor_centavos: 80_000 }],
+    });
+    digitarExecutado("100,00"); // D = 700,00 > digitado 500,00
+    expect(d.textContent).toMatch(/Não executado\s*R\$\s*700,00/);
+    expect(d.textContent).toMatch(/Os R\$\s*700,00 saem do valor digitado/);
+    expect(d.textContent).not.toMatch(/→/);
+  });
+
+  it("registrarAporte não recebe valorTotalCentavos", async () => {
+    registrarAporteMock.mockResolvedValue({ ok: true, data: { aporteId: "ap-2" } });
+    const d = await abrirDialogo();
+    fireEvent.click(botaoConfirmar(d));
+    await vi.waitFor(() => expect(registrarAporteMock).toHaveBeenCalledTimes(1));
+    expect("valorTotalCentavos" in registrarAporteMock.mock.calls[0][0]).toBe(false);
+  });
+});

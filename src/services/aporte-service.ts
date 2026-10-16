@@ -102,7 +102,11 @@ export interface RegistrarAporteInput {
   sessaoImportId: string;
   sugestao: LinhaAporte[];
   executado: LinhaAporte[];
-  valorTotalCentavos: number;
+  /**
+   * OPCIONAL e apenas referência (total da tela): é IGNORADO na gravação.
+   * `aporte.valor_total_centavos` = Σ `executado[].valor_centavos`, calculado aqui.
+   */
+  valorTotalCentavos?: number;
   valorDividendosCentavos: number;
   /** `resultado.trocoCentavos` do motor (research.md R10). */
   trocoCentavos: number;
@@ -681,8 +685,21 @@ async function gerarIncrementosPendentes(
 export async function registrarAporte(
   input: RegistrarAporteInput,
 ): Promise<{ aporteId: string }> {
-  if (input.valorTotalCentavos <= 0) {
-    throw new Error("registrarAporte: valorTotalCentavos deve ser > 0.");
+  for (const l of input.executado) {
+    if (!Number.isInteger(l.valor_centavos) || l.valor_centavos < 0) {
+      throw new Error(
+        `registrarAporte: valor_centavos inválido para o alvo ${l.alvo_id} (esperado inteiro >= 0, recebido ${l.valor_centavos}).`,
+      );
+    }
+  }
+  const valorExecutadoCentavos = input.executado.reduce((soma, l) => soma + l.valor_centavos, 0);
+  if (valorExecutadoCentavos <= 0) {
+    throw new Error("registrarAporte: o total executado deve ser > 0.");
+  }
+  if (valorExecutadoCentavos < input.valorDividendosCentavos) {
+    throw new Error(
+      "Executado menor que os dividendos incluídos — desmarque os dividendos e recalcule.",
+    );
   }
 
   const aporteId = await prisma.$transaction(async (tx) => {
@@ -709,7 +726,7 @@ export async function registrarAporte(
     const aporte = await tx.aporte.create({
       data: {
         sessao_import_id: input.sessaoImportId,
-        valor_total_centavos: input.valorTotalCentavos,
+        valor_total_centavos: valorExecutadoCentavos,
         valor_dividendos_centavos: input.valorDividendosCentavos,
         sugestao: JSON.stringify(input.sugestao),
         executado: JSON.stringify(input.executado),
