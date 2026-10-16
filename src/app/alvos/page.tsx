@@ -81,6 +81,15 @@ function bpsParaTextoEditavel(bps: number): string {
   return `${negativo ? "-" : ""}${parteInteira},${String(parteDecimal).padStart(2, "0")}`;
 }
 
+/** Normaliza para busca: minúsculas, sem acentos e sem espaços nas pontas (só exibição). */
+function normalizarBusca(texto: string): string {
+  return texto
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .trim();
+}
+
 type FaseCarregamento = "carregando" | "erro" | "pronto";
 
 export default function AlvosPage() {
@@ -88,13 +97,23 @@ export default function AlvosPage() {
   const [erroCarregamento, setErroCarregamento] = useState<string | null>(null);
   const [dados, setDados] = useState<ListarAlvosOutput | null>(null);
 
-  // Formulário de criação/edição (T048): `editandoId` null = criando um alvo novo.
-  const [editandoId, setEditandoId] = useState<string | null>(null);
+  // Formulário do topo: SOMENTE criação de alvo novo (T048).
   const [nomeTexto, setNomeTexto] = useState("");
   const [percentualTexto, setPercentualTexto] = useState("");
   const [tagTexto, setTagTexto] = useState("");
   const [erroForm, setErroForm] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
+
+  // Edição inline: no máximo uma linha por vez (`editandoId`). Estado próprio,
+  // independente do formulário de criação. `ordemCongelada` guarda a ordem dos
+  // ids no início da edição para a linha não "pular" enquanto se digita.
+  const [editandoId, setEditandoId] = useState<string | null>(null);
+  const [linhaNome, setLinhaNome] = useState("");
+  const [linhaPercentual, setLinhaPercentual] = useState("");
+  const [linhaTag, setLinhaTag] = useState("");
+  const [erroLinha, setErroLinha] = useState<string | null>(null);
+  const [salvandoLinha, setSalvandoLinha] = useState(false);
+  const [ordemCongelada, setOrdemCongelada] = useState<string[] | null>(null);
 
   // Sugestões de tag para o autocomplete do campo "Tag" — tags já usadas em
   // qualquer alvo/vigência (ver src/services/alvo-service.ts
@@ -112,14 +131,27 @@ export default function AlvosPage() {
   const [dialogVigenciaAberto, setDialogVigenciaAberto] = useState(false);
   const [processandoVigencia, setProcessandoVigencia] = useState(false);
 
+  // Busca por nome (filtro puramente de exibição, client-side).
+  const [busca, setBusca] = useState("");
+  const buscaNormalizada = normalizarBusca(busca);
+  const filtrando = buscaNormalizada !== "";
+  // A linha em edição nunca some por causa do filtro.
+  const alvosFiltrados = (dados?.alvos ?? []).filter(
+    (a) => !filtrando || a.id === editandoId || normalizarBusca(a.nome).includes(buscaNormalizada),
+  );
+
   // Hook chamado incondicionalmente (regra dos hooks), com fallback `[]`
   // antes de `dados` carregar. "Ações" fica de fora por não ter valor
   // estável de ordenação.
-  const alvosOrdenados = useSortableRows(dados?.alvos ?? [], {
+  const alvosOrdenados = useSortableRows(alvosFiltrados, {
     nome: (a) => a.nome,
     percentualAlvoBps: (a) => a.percentualAlvoBps,
     tag: (a) => a.tag ?? "",
     qtdAtivosMapeados: (a) => a.qtdAtivosMapeados,
+  }, {
+    // Dentro da mesma tag, maior percentual-alvo (bps inteiro) primeiro —
+    // direção fixa, não inverte junto com a tag.
+    tag: [{ accessor: (a) => a.percentualAlvoBps, direction: "desc" }],
   });
 
   const carregar = useCallback(async () => {
@@ -143,66 +175,102 @@ export default function AlvosPage() {
   }, [carregar]);
 
   function limparFormulario() {
-    setEditandoId(null);
     setNomeTexto("");
     setPercentualTexto("");
     setTagTexto("");
     setErroForm(null);
   }
 
-  function handleEditar(alvo: AlvoComContagemDto) {
-    setEditandoId(alvo.id);
-    setNomeTexto(alvo.nome);
-    setPercentualTexto(bpsParaTextoEditavel(alvo.percentualAlvoBps));
-    setTagTexto(alvo.tag ?? "");
-    setErroForm(null);
+  function cancelarEdicao() {
+    setEditandoId(null);
+    setOrdemCongelada(null);
+    setErroLinha(null);
   }
 
-  async function handleSalvar() {
-    if (!nomeTexto.trim()) {
-      setErroForm("Informe o nome do alvo.");
-      return;
-    }
+  function handleEditar(alvo: AlvoComContagemDto) {
+    setOrdemCongelada(alvosOrdenados.sortedRows.map((a) => a.id));
+    setEditandoId(alvo.id);
+    setLinhaNome(alvo.nome);
+    setLinhaPercentual(bpsParaTextoEditavel(alvo.percentualAlvoBps));
+    setLinhaTag(alvo.tag ?? "");
+    setErroLinha(null);
+  }
+
+  /** Valida os textos digitados e chama a action; devolve a mensagem de erro (ou null em sucesso). */
+  async function enviarAlvo(
+    id: string | undefined,
+    nome: string,
+    percentualTextoDigitado: string,
+    tag: string,
+  ): Promise<string | null> {
+    if (!nome.trim()) return "Informe o nome do alvo.";
 
     let percentualAlvoBps: number;
     try {
-      percentualAlvoBps = parsePercentualParaBps(percentualTexto);
+      percentualAlvoBps = parsePercentualParaBps(percentualTextoDigitado);
     } catch {
-      setErroForm('Percentual inválido — use um decimal (ex.: "12,5" ou "12,5%").');
-      return;
+      return 'Percentual inválido — use um decimal (ex.: "12,5" ou "12,5%").';
     }
-    if (percentualAlvoBps <= 0) {
-      setErroForm("O percentual do alvo deve ser maior que zero.");
-      return;
-    }
+    if (percentualAlvoBps <= 0) return "O percentual do alvo deve ser maior que zero.";
 
     const input: SalvarAlvoInput = {
-      id: editandoId ?? undefined,
-      nome: nomeTexto.trim(),
+      id,
+      nome: nome.trim(),
       percentualAlvoBps,
-      tag: tagTexto.trim(),
+      tag: tag.trim(),
     };
+    const resp = await salvarAlvo(input);
+    if (!resp.ok) return resp.erro;
+    setDados(resp.data);
+    // Mantém o autocomplete atualizado com uma tag recém-criada, sem
+    // precisar de uma nova ida ao servidor (só sugestão local; a fonte da
+    // verdade continua sendo `listarTagsExistentes` no próximo `carregar`).
+    const tagSalva = tag.trim();
+    if (tagSalva && !tagsSugeridas.includes(tagSalva)) {
+      setTagsSugeridas([...tagsSugeridas, tagSalva].sort((a, b) => a.localeCompare(b)));
+    }
+    toast.success(id ? "Alvo atualizado." : "Alvo criado.");
+    return null;
+  }
 
+  async function handleSalvar() {
     setSalvando(true);
     setErroForm(null);
     try {
-      const resp = await salvarAlvo(input);
-      if (!resp.ok) {
-        setErroForm(resp.erro);
+      const erro = await enviarAlvo(undefined, nomeTexto, percentualTexto, tagTexto);
+      if (erro) {
+        setErroForm(erro);
         return;
       }
-      setDados(resp.data);
-      // Mantém o autocomplete atualizado com uma tag recém-criada, sem
-      // precisar de uma nova ida ao servidor (só sugestão local; a fonte da
-      // verdade continua sendo `listarTagsExistentes` no próximo `carregar`).
-      const tagSalva = tagTexto.trim();
-      if (tagSalva && !tagsSugeridas.includes(tagSalva)) {
-        setTagsSugeridas([...tagsSugeridas, tagSalva].sort((a, b) => a.localeCompare(b)));
-      }
-      toast.success(editandoId ? "Alvo atualizado." : "Alvo criado.");
       limparFormulario();
     } finally {
       setSalvando(false);
+    }
+  }
+
+  async function handleSalvarLinha() {
+    if (!editandoId || salvandoLinha) return;
+    setSalvandoLinha(true);
+    setErroLinha(null);
+    try {
+      const erro = await enviarAlvo(editandoId, linhaNome, linhaPercentual, linhaTag);
+      if (erro) {
+        setErroLinha(erro);
+        return;
+      }
+      cancelarEdicao();
+    } finally {
+      setSalvandoLinha(false);
+    }
+  }
+
+  function handleTeclaLinha(e: React.KeyboardEvent) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void handleSalvarLinha();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      if (!salvandoLinha) cancelarEdicao();
     }
   }
 
@@ -218,7 +286,7 @@ export default function AlvosPage() {
       setDados(resp.data);
       toast.success(`Alvo "${alvoParaRemover.nome}" removido.`);
       if (editandoId === alvoParaRemover.id) {
-        limparFormulario();
+        cancelarEdicao();
       }
       setAlvoParaRemover(null);
     } finally {
@@ -236,6 +304,7 @@ export default function AlvosPage() {
       }
       setDados(resp.data);
       limparFormulario();
+      cancelarEdicao();
       toast.success(
         `Nova vigência aberta com ${resp.data.alvos.length} alvo(s) clonado(s) — a vigência anterior fica preservada no histórico.`,
       );
@@ -270,6 +339,15 @@ export default function AlvosPage() {
 
   const diferencaBps = 10000 - dados.somaBps;
 
+  // Durante a edição inline a ordem fica congelada (snapshot dos ids), para a
+  // linha não pular de posição; ids ausentes do snapshot vão ao final.
+  const linhasExibidas = (() => {
+    const base = alvosOrdenados.sortedRows;
+    if (!ordemCongelada) return base;
+    const pos = new Map(ordemCongelada.map((id, i) => [id, i]));
+    return [...base].sort((a, b) => (pos.get(a.id) ?? Infinity) - (pos.get(b.id) ?? Infinity));
+  })();
+
   return (
     <div className="flex flex-col gap-6">
       <Cabecalho />
@@ -303,9 +381,9 @@ export default function AlvosPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>{editandoId ? "Editar alvo" : "Novo alvo"}</CardTitle>
+          <CardTitle>Novo alvo</CardTitle>
           <CardDescription>
-            Nome e percentual do alvo. Só é possível criar/editar alvos da vigência aberta.
+            Nome e percentual do alvo. Para editar um alvo existente, use o botão Editar na tabela abaixo.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-end">
@@ -354,13 +432,8 @@ export default function AlvosPage() {
           </Field>
           <div className="flex gap-2">
             <Button onClick={() => void handleSalvar()} disabled={salvando}>
-              {salvando ? "Salvando…" : editandoId ? "Salvar edição" : "Criar alvo"}
+              {salvando ? "Salvando…" : "Criar alvo"}
             </Button>
-            {editandoId && (
-              <Button variant="outline" onClick={limparFormulario} disabled={salvando}>
-                Cancelar
-              </Button>
-            )}
           </div>
         </CardContent>
         {erroForm && (
@@ -374,13 +447,29 @@ export default function AlvosPage() {
         <CardHeader>
           <CardTitle>Alvos vigentes</CardTitle>
           <CardDescription>
-            {dados.alvos.length} alvo(s) nesta vigência.
+            {filtrando
+              ? `${alvosFiltrados.length} de ${dados.alvos.length} alvo(s) nesta vigência.`
+              : `${dados.alvos.length} alvo(s) nesta vigência.`}
           </CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-col gap-4">
+          <Field className="sm:max-w-xs">
+            <FieldLabel htmlFor="alvo-busca">Buscar</FieldLabel>
+            <Input
+              id="alvo-busca"
+              type="search"
+              placeholder="Buscar alvo pelo nome"
+              value={busca}
+              onChange={(e) => setBusca(e.target.value)}
+            />
+          </Field>
           {dados.alvos.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               Nenhum alvo cadastrado ainda — crie o primeiro acima.
+            </p>
+          ) : alvosFiltrados.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Nenhum alvo corresponde à busca.
             </p>
           ) : (
             <Table>
@@ -414,36 +503,91 @@ export default function AlvosPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {alvosOrdenados.sortedRows.map((alvo) => (
-                  <TableRow key={alvo.id}>
-                    <TableCell>{alvo.nome}</TableCell>
-                    <TableCell>{formatBps(alvo.percentualAlvoBps)}</TableCell>
-                    <TableCell>
-                      {alvo.tag ? (
-                        <TagBadge tag={alvo.tag} />
-                      ) : (
-                        <span className="text-muted-foreground">Sem tag</span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {alvo.qtdAtivosMapeados} ativo(s) vinculado(s)
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1">
-                        <Button size="sm" variant="outline" onClick={() => handleEditar(alvo)}>
-                          Editar
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          onClick={() => setAlvoParaRemover(alvo)}
-                        >
-                          Remover
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
+                {linhasExibidas.map((alvo) =>
+                  editandoId === alvo.id ? (
+                    <TableRow key={alvo.id} onKeyDown={handleTeclaLinha}>
+                      <TableCell>
+                        <Input
+                          aria-label="Nome do alvo"
+                          autoFocus
+                          value={linhaNome}
+                          onChange={(e) => setLinhaNome(e.target.value)}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          aria-label="Percentual alvo"
+                          inputMode="decimal"
+                          placeholder="12,50%"
+                          value={linhaPercentual}
+                          onChange={(e) => setLinhaPercentual(e.target.value)}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Input
+                          aria-label="Tag"
+                          list="alvo-tags-sugeridas"
+                          value={linhaTag}
+                          onChange={(e) => setLinhaTag(e.target.value)}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        {alvo.qtdAtivosMapeados} ativo(s) vinculado(s)
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-col gap-1">
+                          <div className="flex flex-wrap gap-1">
+                            <Button
+                              size="sm"
+                              onClick={() => void handleSalvarLinha()}
+                              disabled={salvandoLinha}
+                            >
+                              {salvandoLinha ? "Salvando…" : "Salvar"}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={cancelarEdicao}
+                              disabled={salvandoLinha}
+                            >
+                              Cancelar
+                            </Button>
+                          </div>
+                          {erroLinha && <FieldError>{erroLinha}</FieldError>}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    <TableRow key={alvo.id}>
+                      <TableCell>{alvo.nome}</TableCell>
+                      <TableCell>{formatBps(alvo.percentualAlvoBps)}</TableCell>
+                      <TableCell>
+                        {alvo.tag ? (
+                          <TagBadge tag={alvo.tag} />
+                        ) : (
+                          <span className="text-muted-foreground">Sem tag</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        {alvo.qtdAtivosMapeados} ativo(s) vinculado(s)
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap gap-1">
+                          <Button size="sm" variant="outline" onClick={() => handleEditar(alvo)}>
+                            Editar
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => setAlvoParaRemover(alvo)}
+                          >
+                            Remover
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ),
+                )}
               </TableBody>
             </Table>
           )}
