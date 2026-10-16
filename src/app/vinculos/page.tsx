@@ -9,44 +9,26 @@
  * chama `src/app/actions/vinculos.ts` (que delega a
  * `src/services/mapeamento-service.ts`/`alvo-service.ts`) e
  * `src/app/actions/posicoes-manuais.ts` (que delega a
- * `src/services/posicao-manual-service.ts`) e exibe o resultado.
+ * `src/services/posicao-manual-service.ts`) e exibe o resultado. Não há
+ * totais em R$ por categoria: somar na UI seria derivar número de negócio,
+ * então as abas mostram só contagem.
  *
- * Unificação (extensão da feature 002-posicoes-manuais-ajustes): posições
- * manuais cadastradas em "+ Nova posição manual" passam pela MESMA máquina
- * de estados pendente → vinculado/fora-da-carteira/reserva-de-emergência que
- * os ativos do CSV — misturadas nas MESMAS seções desta tela (não uma seção
- * separada), com uma marcação visual simples ("Manual") para diferenciar a
- * origem. `chaveExport` (espaço de identidade do CSV) e `posicaoManualId`
- * (espaço de identidade das posições manuais) nunca colidem por construção,
- * mas os `Record<string, ...>` de estado por linha (`formsPendentes`,
- * `reatribuirAlvoId`) são chaveados com prefixo (`csv:`/`manual:`) para
- * deixar essa distinção explícita e evitar qualquer colisão acidental caso
- * os dois espaços um dia compartilhem o mesmo texto.
+ * Unificação (feature 002-posicoes-manuais-ajustes): posições manuais passam
+ * pela MESMA máquina de estados pendente → vinculado/fora-da-carteira/
+ * reserva-de-emergência que os ativos do CSV, misturadas nas MESMAS seções,
+ * com a marcação "Manual". `chaveExport` e `posicaoManualId` nunca colidem
+ * por construção, mas o estado por linha (`formsPendentes`) é chaveado com
+ * prefixo (`csv:`/`manual:`) para deixar essa distinção explícita.
  *
- * Posições manuais NÃO têm um modo "ignorar" (exclusivo de
- * `ativo_mapeado`/CSV — marca que um ativo do CSV foi substituído por uma
- * posição manual; não se aplica a uma posição manual em si, que já É a
- * substituição) nem um botão "Encerrar" aqui (ação irreversível, exclusiva
- * da tela /posicoes-manuais, para não duplicar o diálogo de confirmação em
- * dois lugares).
+ * Posições manuais NÃO têm "ignorar" (exclusivo de `ativo_mapeado`/CSV) nem
+ * "Encerrar" (exclusivo da tela /posicoes-manuais).
  *
- * Conteúdo (seção 6.3):
- * 1. Pendentes em destaque — chave do export/posição manual → dropdown de
- *    alvo existente, criar alvo novo na hora, ou marcar "Fora da carteira
- *    alvo"/"Reserva de emergência". É o que bloqueia a calculadora (FR-015/
- *    seção 6.5).
- * 2. Vinculados, Fora-da-carteira e Reserva de emergência, também nesta
- *    tela, para revisão/correção (a tela serve tanto para resolver
- *    pendências quanto para editar vínculos existentes).
+ * Percentual do alvo novo: "12,5" = 12,5% — `parseDecimalParaCentavos`
+ * devolve 1250, que é exatamente 1250 bps (mesma convenção de 2 casas).
  *
- * Percentual do alvo novo: o campo aceita o mesmo formato decimal usado em
- * toda a UI ("12,5" = 12,5%). Como `percentual_alvo_bps` já usa a mesma
- * convenção de 2 casas de `src/core/money` (1% = 100 bps, exatamente como 1
- * real = 100 centavos), reaproveitamos `parseDecimalParaCentavos` para essa
- * conversão sem nenhuma lógica nova — "12,5" → 1250, que é exatamente 1250
- * bps.
+ * Componentes de apresentação em `src/components/vinculos/**`.
  */
-import Link from "next/link";
+import { CheckCircle2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -68,19 +50,34 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
 import {
-  SortableTableHead,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { formatBps, formatCentavosParaReais, parseDecimalParaCentavos } from "@/core/money";
-import { useSortableRows } from "@/hooks/use-sortable-rows";
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { valorOuTraco } from "@/components/vinculos/celulas";
+import { PendenteCard } from "@/components/vinculos/pendente-card";
+import { TabelaCategoria } from "@/components/vinculos/tabela-categoria";
+import { TabelaIgnorados } from "@/components/vinculos/tabela-ignorados";
+import {
+  AVISO_IGNORAR,
+  chaveLinha,
+  formInicial,
+  type AcaoVinculo,
+  type FormPendente,
+  type LinhaCategoria,
+  type Origem,
+  type RefLinha,
+} from "@/components/vinculos/tipos";
+import { parseDecimalParaCentavos } from "@/core/money";
+import { normalizarBusca } from "@/lib/busca";
 import type { ListarVinculosOutput, VincularAtivoInput } from "@/services/mapeamento-service";
 import type {
   ListarPosicoesManuaisParaVinculoOutput,
@@ -88,62 +85,7 @@ import type {
 } from "@/services/posicao-manual-service";
 
 type Fase = "carregando" | "erro" | "pronto";
-type Origem = "csv" | "manual";
-
-type ModoResolucao = "existente" | "novo" | "fora" | "reserva";
-
-// Reaproveitado no aviso de "ignorar" tanto em Pendentes quanto nas ações de
-// Vinculados/Fora da carteira (feature 002, FR-001) — mesmo texto, sem
-// duplicar a explicação.
-const AVISO_IGNORAR =
-  'Este valor deixa de ser lido do export em imports futuros. Cadastre a posição manual correspondente em seguida, na tela "Posições manuais".';
-
-/** Badge inline para marcar visualmente uma linha como posição manual (não ativo do CSV). */
-function BadgeManual() {
-  return (
-    <span className="ml-1 inline-flex items-center rounded border border-sky-400/60 bg-sky-400/10 px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sky-700 dark:text-sky-300">
-      Manual
-    </span>
-  );
-}
-
-/** Prefixo de chave de estado por linha, para separar os dois espaços de identidade (CSV vs. posição manual). */
-function chaveCsv(chaveExport: string): string {
-  return `csv:${chaveExport}`;
-}
-function chaveManualKey(posicaoManualId: string): string {
-  return `manual:${posicaoManualId}`;
-}
-
-interface FormPendente {
-  modo: ModoResolucao;
-  alvoId: string;
-  novoNome: string;
-  novoPercentualTexto: string;
-}
-
-function formInicial(alvos: AlvoParaDropdown[]): FormPendente {
-  return {
-    modo: alvos.length > 0 ? "existente" : "novo",
-    alvoId: alvos[0]?.id ?? "",
-    novoNome: "",
-    novoPercentualTexto: "",
-  };
-}
-
-/** Linha unificada CSV + posição manual para as seções Vinculados/Fora da carteira/Reserva de emergência. */
-interface LinhaSemAlvo {
-  key: string;
-  rawId: string;
-  origem: Origem;
-  rotulo: string;
-  valorAtualCentavos: number | null;
-}
-
-interface LinhaVinculada extends LinhaSemAlvo {
-  alvoId: string;
-  nomeAlvo: string;
-}
+type FiltroOrigem = "todos" | Origem;
 
 export default function VinculosPage() {
   const [fase, setFase] = useState<Fase>("carregando");
@@ -156,8 +98,14 @@ export default function VinculosPage() {
   const [formsPendentes, setFormsPendentes] = useState<Record<string, FormPendente>>({});
   const [salvandoChave, setSalvandoChave] = useState<string | null>(null);
 
-  // Formulários de reatribuição das linhas já resolvidas (vinculados/fora).
-  const [reatribuirAlvoId, setReatribuirAlvoId] = useState<Record<string, string>>({});
+  const [busca, setBusca] = useState("");
+  const [filtroOrigem, setFiltroOrigem] = useState<FiltroOrigem>("todos");
+  const [ignorarAlvo, setIgnorarAlvo] = useState<RefLinha | null>(null);
+
+  const limparFiltro = () => {
+    setBusca("");
+    setFiltroOrigem("todos");
+  };
 
   const carregar = useCallback(async () => {
     const [respVinculos, respAlvos, respPosicoesManuais] = await Promise.all([
@@ -188,49 +136,27 @@ export default function VinculosPage() {
     setFormsPendentes((prev) => {
       const novo: Record<string, FormPendente> = {};
       for (const pendente of respVinculos.data.pendentes) {
-        const key = chaveCsv(pendente.chaveExport);
+        const key = chaveLinha("csv", pendente.chaveExport);
         novo[key] = prev[key] ?? formInicial(respAlvos.data);
       }
       for (const pendente of respPosicoesManuais.data.pendentes) {
-        const key = chaveManualKey(pendente.posicaoManualId);
+        const key = chaveLinha("manual", pendente.posicaoManualId);
         novo[key] = prev[key] ?? formInicial(respAlvos.data);
       }
       return novo;
     });
-    setReatribuirAlvoId((prev) => {
-      const novo: Record<string, string> = { ...prev };
-      for (const v of respVinculos.data.vinculados) {
-        const key = chaveCsv(v.chaveExport);
-        if (!novo[key]) novo[key] = v.alvoId;
-      }
-      for (const f of respVinculos.data.foraDaCarteira) {
-        const key = chaveCsv(f.chaveExport);
-        if (!novo[key]) novo[key] = respAlvos.data[0]?.id ?? "";
-      }
-      for (const r of respVinculos.data.reservaEmergencia) {
-        const key = chaveCsv(r.chaveExport);
-        if (!novo[key]) novo[key] = respAlvos.data[0]?.id ?? "";
-      }
-      for (const v of respPosicoesManuais.data.vinculadas) {
-        const key = chaveManualKey(v.posicaoManualId);
-        if (!novo[key]) novo[key] = v.alvoId ?? respAlvos.data[0]?.id ?? "";
-      }
-      for (const f of respPosicoesManuais.data.foraDaCarteira) {
-        const key = chaveManualKey(f.posicaoManualId);
-        if (!novo[key]) novo[key] = respAlvos.data[0]?.id ?? "";
-      }
-      for (const r of respPosicoesManuais.data.reservaEmergencia) {
-        const key = chaveManualKey(r.posicaoManualId);
-        if (!novo[key]) novo[key] = respAlvos.data[0]?.id ?? "";
-      }
-      return novo;
-    });
+    setErro(null);
     setFase("pronto");
   }, []);
 
   useEffect(() => {
     void carregar();
   }, [carregar]);
+
+  function tentarNovamente() {
+    setFase("carregando");
+    void carregar();
+  }
 
   function atualizarFormPendente(key: string, patch: Partial<FormPendente>) {
     setFormsPendentes((prev) => ({
@@ -239,26 +165,75 @@ export default function VinculosPage() {
     }));
   }
 
-  async function executarVinculoCsv(
-    key: string,
-    chaveExport: string,
-    input: VincularAtivoInput,
-  ) {
-    setSalvandoChave(key);
+  /** Executa uma ação sobre uma linha (CSV ou manual) e recarrega. */
+  async function executar(ref: RefLinha, acao: AcaoVinculo) {
+    setSalvandoChave(ref.key);
     try {
-      const resp = await vincularAtivo(input);
-      if (!resp.ok) {
-        toast.error(resp.erro);
-        return;
-      }
-      if (resp.data.ignorarNoImport) {
-        toast.success(
-          resp.data.posicaoManualPendente
-            ? `"${chaveExport}" marcado como ignorado — cadastre a posição manual correspondente.`
-            : `"${chaveExport}" marcado como ignorado.`,
-        );
+      if (ref.origem === "csv") {
+        const base = { chaveExport: ref.rawId };
+        let input: VincularAtivoInput;
+        switch (acao.tipo) {
+          case "alvo":
+            input = { ...base, alvoId: acao.alvoId };
+            break;
+          case "novo":
+            input = {
+              ...base,
+              novoAlvo: { nome: acao.nome, percentualBps: acao.percentualBps },
+            };
+            break;
+          case "fora":
+            input = { ...base, foraDaCarteira: true };
+            break;
+          case "reserva":
+            input = { ...base, reservaEmergencia: true };
+            break;
+          case "ignorar":
+            input = { ...base, ignorarNoImport: true };
+            break;
+        }
+        const resp = await vincularAtivo(input);
+        if (!resp.ok) {
+          toast.error(resp.erro);
+          return;
+        }
+        if (resp.data.ignorarNoImport) {
+          toast.success(
+            resp.data.posicaoManualPendente
+              ? `"${ref.rotulo}" marcado como ignorado — cadastre a posição manual correspondente.`
+              : `"${ref.rotulo}" marcado como ignorado.`,
+          );
+        } else {
+          toast.success(`"${ref.rotulo}" vinculado com sucesso.`);
+        }
       } else {
-        toast.success(`"${chaveExport}" vinculado com sucesso.`);
+        // Posição manual não tem "ignorar" (a UI nunca oferece; defesa extra).
+        if (acao.tipo === "ignorar") return;
+        const base = { posicaoManualId: ref.rawId };
+        let input: VincularPosicaoManualInput;
+        switch (acao.tipo) {
+          case "alvo":
+            input = { ...base, alvoId: acao.alvoId };
+            break;
+          case "novo":
+            input = {
+              ...base,
+              novoAlvo: { nome: acao.nome, percentualBps: acao.percentualBps },
+            };
+            break;
+          case "fora":
+            input = { ...base, foraDaCarteira: true };
+            break;
+          case "reserva":
+            input = { ...base, reservaEmergencia: true };
+            break;
+        }
+        const resp = await vincularPosicaoManual(input);
+        if (!resp.ok) {
+          toast.error(resp.erro);
+          return;
+        }
+        toast.success(`"${ref.rotulo}" vinculado com sucesso.`);
       }
       await carregar();
     } finally {
@@ -266,46 +241,18 @@ export default function VinculosPage() {
     }
   }
 
-  async function executarVinculoManual(
-    key: string,
-    rotulo: string,
-    input: VincularPosicaoManualInput,
-  ) {
-    setSalvandoChave(key);
-    try {
-      const resp = await vincularPosicaoManual(input);
-      if (!resp.ok) {
-        toast.error(resp.erro);
-        return;
-      }
-      toast.success(`"${rotulo}" vinculado com sucesso.`);
-      await carregar();
-    } finally {
-      setSalvandoChave(null);
-    }
-  }
+  async function resolverPendente(ref: RefLinha) {
+    const form = formsPendentes[ref.key] ?? formInicial(alvos);
 
-  async function handleResolverPendenteCsv(chaveExport: string) {
-    const key = chaveCsv(chaveExport);
-    const form = formsPendentes[key] ?? formInicial(alvos);
-
-    if (form.modo === "fora") {
-      await executarVinculoCsv(key, chaveExport, { chaveExport, foraDaCarteira: true });
-      return;
-    }
-
-    if (form.modo === "reserva") {
-      await executarVinculoCsv(key, chaveExport, { chaveExport, reservaEmergencia: true });
-      return;
-    }
+    if (form.modo === "fora") return executar(ref, { tipo: "fora" });
+    if (form.modo === "reserva") return executar(ref, { tipo: "reserva" });
 
     if (form.modo === "existente") {
       if (!form.alvoId) {
         toast.error("Selecione um alvo existente.");
         return;
       }
-      await executarVinculoCsv(key, chaveExport, { chaveExport, alvoId: form.alvoId });
-      return;
+      return executar(ref, { tipo: "alvo", alvoId: form.alvoId });
     }
 
     // modo === "novo"
@@ -324,184 +271,23 @@ export default function VinculosPage() {
       toast.error("Percentual do novo alvo deve ser maior que zero.");
       return;
     }
-    await executarVinculoCsv(key, chaveExport, {
-      chaveExport,
-      novoAlvo: { nome: form.novoNome.trim(), percentualBps },
-    });
+    return executar(ref, { tipo: "novo", nome: form.novoNome.trim(), percentualBps });
   }
 
-  // "Ignorar (substituído por posição manual)" (feature 002, FR-001) —
-  // mesmo padrão de um clique de `handleMarcarForaDaCarteiraCsv`/
-  // `handleMarcarReservaEmergenciaCsv`, sem seletor de alvo (o serviço
-  // sempre zera `alvo_id` para essa forma). Exclusivo de linhas CSV.
-  async function handleIgnorarCsv(chaveExport: string) {
-    const key = chaveCsv(chaveExport);
-    await executarVinculoCsv(key, chaveExport, { chaveExport, ignorarNoImport: true });
-  }
-
-  async function handleResolverPendenteManual(posicaoManualId: string, rotulo: string) {
-    const key = chaveManualKey(posicaoManualId);
-    const form = formsPendentes[key] ?? formInicial(alvos);
-
-    if (form.modo === "fora") {
-      await executarVinculoManual(key, rotulo, { posicaoManualId, foraDaCarteira: true });
-      return;
-    }
-
-    if (form.modo === "reserva") {
-      await executarVinculoManual(key, rotulo, { posicaoManualId, reservaEmergencia: true });
-      return;
-    }
-
-    if (form.modo === "existente") {
-      if (!form.alvoId) {
-        toast.error("Selecione um alvo existente.");
-        return;
-      }
-      await executarVinculoManual(key, rotulo, { posicaoManualId, alvoId: form.alvoId });
-      return;
-    }
-
-    // modo === "novo"
-    if (!form.novoNome.trim()) {
-      toast.error("Informe o nome do novo alvo.");
-      return;
-    }
-    let percentualBps: number;
-    try {
-      percentualBps = parseDecimalParaCentavos(form.novoPercentualTexto);
-    } catch {
-      toast.error("Percentual inválido — use um decimal (ex.: 12,5).");
-      return;
-    }
-    if (!(percentualBps > 0)) {
-      toast.error("Percentual do novo alvo deve ser maior que zero.");
-      return;
-    }
-    await executarVinculoManual(key, rotulo, {
-      posicaoManualId,
-      novoAlvo: { nome: form.novoNome.trim(), percentualBps },
-    });
-  }
-
-  async function handleReatribuirCsv(chaveExport: string) {
-    const key = chaveCsv(chaveExport);
-    const alvoId = reatribuirAlvoId[key];
-    if (!alvoId) {
+  async function handleAcaoLinha(ref: RefLinha, acao: AcaoVinculo) {
+    if (acao.tipo === "alvo" && !acao.alvoId) {
       toast.error("Selecione um alvo.");
       return;
     }
-    await executarVinculoCsv(key, chaveExport, { chaveExport, alvoId });
+    await executar(ref, acao);
   }
 
-  async function handleReatribuirManual(posicaoManualId: string, rotulo: string) {
-    const key = chaveManualKey(posicaoManualId);
-    const alvoId = reatribuirAlvoId[key];
-    if (!alvoId) {
-      toast.error("Selecione um alvo.");
-      return;
-    }
-    await executarVinculoManual(key, rotulo, { posicaoManualId, alvoId });
+  async function confirmarIgnorar() {
+    if (!ignorarAlvo) return;
+    const ref = ignorarAlvo;
+    setIgnorarAlvo(null);
+    await executar(ref, { tipo: "ignorar" });
   }
-
-  async function handleMarcarForaDaCarteiraCsv(chaveExport: string) {
-    const key = chaveCsv(chaveExport);
-    await executarVinculoCsv(key, chaveExport, { chaveExport, foraDaCarteira: true });
-  }
-
-  async function handleMarcarForaDaCarteiraManual(posicaoManualId: string, rotulo: string) {
-    const key = chaveManualKey(posicaoManualId);
-    await executarVinculoManual(key, rotulo, { posicaoManualId, foraDaCarteira: true });
-  }
-
-  // Simétrico a `handleMarcarForaDaCarteira*`, para o balde isolado "reserva
-  // de emergência" — reaproveitado tanto pelas ações das seções Vinculados/
-  // Fora-da-carteira quanto (indiretamente, via `handleResolverPendente*`)
-  // pelo modo "reserva" de Pendentes.
-  async function handleMarcarReservaEmergenciaCsv(chaveExport: string) {
-    const key = chaveCsv(chaveExport);
-    await executarVinculoCsv(key, chaveExport, { chaveExport, reservaEmergencia: true });
-  }
-
-  async function handleMarcarReservaEmergenciaManual(posicaoManualId: string, rotulo: string) {
-    const key = chaveManualKey(posicaoManualId);
-    await executarVinculoManual(key, rotulo, { posicaoManualId, reservaEmergencia: true });
-  }
-
-  // Linhas unificadas CSV + posição manual para as três tabelas de baixo —
-  // hooks de ordenação chamados incondicionalmente (regra dos hooks), com
-  // fallback `[]` enquanto os dados ainda não carregaram.
-  const linhasVinculadas: LinhaVinculada[] = [
-    ...(vinculos?.vinculados ?? []).map((v) => ({
-      key: chaveCsv(v.chaveExport),
-      rawId: v.chaveExport,
-      origem: "csv" as const,
-      rotulo: v.chaveExport,
-      alvoId: v.alvoId,
-      nomeAlvo: v.nomeAlvo,
-      valorAtualCentavos: v.valorAtualCentavos,
-    })),
-    ...(posicoesManuais?.vinculadas ?? []).map((p) => ({
-      key: chaveManualKey(p.posicaoManualId),
-      rawId: p.posicaoManualId,
-      origem: "manual" as const,
-      rotulo: p.chaveManual,
-      alvoId: p.alvoId ?? "",
-      nomeAlvo: p.nomeAlvo ?? "",
-      valorAtualCentavos: p.valorAtualCentavos,
-    })),
-  ];
-  const linhasForaDaCarteira: LinhaSemAlvo[] = [
-    ...(vinculos?.foraDaCarteira ?? []).map((f) => ({
-      key: chaveCsv(f.chaveExport),
-      rawId: f.chaveExport,
-      origem: "csv" as const,
-      rotulo: f.chaveExport,
-      valorAtualCentavos: f.valorAtualCentavos,
-    })),
-    ...(posicoesManuais?.foraDaCarteira ?? []).map((p) => ({
-      key: chaveManualKey(p.posicaoManualId),
-      rawId: p.posicaoManualId,
-      origem: "manual" as const,
-      rotulo: p.chaveManual,
-      valorAtualCentavos: p.valorAtualCentavos,
-    })),
-  ];
-  const linhasReservaEmergencia: LinhaSemAlvo[] = [
-    ...(vinculos?.reservaEmergencia ?? []).map((r) => ({
-      key: chaveCsv(r.chaveExport),
-      rawId: r.chaveExport,
-      origem: "csv" as const,
-      rotulo: r.chaveExport,
-      valorAtualCentavos: r.valorAtualCentavos,
-    })),
-    ...(posicoesManuais?.reservaEmergencia ?? []).map((p) => ({
-      key: chaveManualKey(p.posicaoManualId),
-      rawId: p.posicaoManualId,
-      origem: "manual" as const,
-      rotulo: p.chaveManual,
-      valorAtualCentavos: p.valorAtualCentavos,
-    })),
-  ];
-
-  const vinculadosOrdenados = useSortableRows(linhasVinculadas, {
-    rotulo: (v) => v.rotulo,
-    valorAtualCentavos: (v) => v.valorAtualCentavos ?? -1,
-    nomeAlvo: (v) => v.nomeAlvo,
-  });
-  const foraDaCarteiraOrdenados = useSortableRows(linhasForaDaCarteira, {
-    rotulo: (f) => f.rotulo,
-    valorAtualCentavos: (f) => f.valorAtualCentavos ?? -1,
-  });
-  const reservaEmergenciaOrdenados = useSortableRows(linhasReservaEmergencia, {
-    rotulo: (r) => r.rotulo,
-    valorAtualCentavos: (r) => r.valorAtualCentavos ?? -1,
-  });
-  const ignoradosOrdenados = useSortableRows(vinculos?.ignorados ?? [], {
-    chaveExport: (i) => i.chaveExport,
-    valorAtualCentavos: (i) => i.valorAtualCentavos,
-    nomeAlvo: (i) => i.nomeAlvo ?? "",
-  });
 
   if (fase === "carregando") {
     return (
@@ -521,12 +307,82 @@ export default function VinculosPage() {
             <CardTitle>Não foi possível carregar os vínculos</CardTitle>
             <CardDescription>{erro}</CardDescription>
           </CardHeader>
+          <CardContent>
+            <Button variant="outline" size="sm" onClick={tentarNovamente}>
+              Tentar novamente
+            </Button>
+          </CardContent>
         </Card>
       </div>
     );
   }
 
-  const { pendentes, ignorados } = vinculos;
+  // ---- Linhas unificadas CSV + posição manual (só mapeamento p/ exibição) ----
+  const csvLinha = (chaveExport: string, valor: number | null) => ({
+    key: chaveLinha("csv", chaveExport),
+    rawId: chaveExport,
+    origem: "csv" as const,
+    rotulo: chaveExport,
+    valorAtualCentavos: valor,
+  });
+  const manualLinha = (p: { posicaoManualId: string; chaveManual: string; valorAtualCentavos: number | null }) => ({
+    key: chaveLinha("manual", p.posicaoManualId),
+    rawId: p.posicaoManualId,
+    origem: "manual" as const,
+    rotulo: p.chaveManual,
+    valorAtualCentavos: p.valorAtualCentavos,
+  });
+
+  const todasVinculadas: LinhaCategoria[] = [
+    ...vinculos.vinculados.map((v) => ({
+      ...csvLinha(v.chaveExport, v.valorAtualCentavos),
+      alvoId: v.alvoId,
+      nomeAlvo: v.nomeAlvo,
+    })),
+    ...posicoesManuais.vinculadas.map((p) => ({
+      ...manualLinha(p),
+      alvoId: p.alvoId ?? "",
+      nomeAlvo: p.nomeAlvo ?? "",
+    })),
+  ];
+  const todasFora: LinhaCategoria[] = [
+    ...vinculos.foraDaCarteira.map((f) => csvLinha(f.chaveExport, f.valorAtualCentavos)),
+    ...posicoesManuais.foraDaCarteira.map(manualLinha),
+  ];
+  const todasReserva: LinhaCategoria[] = [
+    ...vinculos.reservaEmergencia.map((r) => csvLinha(r.chaveExport, r.valorAtualCentavos)),
+    ...posicoesManuais.reservaEmergencia.map(manualLinha),
+  ];
+  const todosIgnorados = vinculos.ignorados;
+
+  // ---- Busca + filtro de origem (apenas exibição) ----
+  const buscaNormalizada = normalizarBusca(busca);
+  const filtrando = buscaNormalizada !== "" || filtroOrigem !== "todos";
+  const passaOrigem = (o: Origem) => filtroOrigem === "todos" || filtroOrigem === o;
+  const passaBusca = (...textos: (string | null | undefined)[]) =>
+    buscaNormalizada === "" ||
+    textos.some((t) => t != null && normalizarBusca(t).includes(buscaNormalizada));
+  const filtrarLinhas = (linhas: LinhaCategoria[]) =>
+    linhas.filter(
+      (l) => passaOrigem(l.origem) && passaBusca(l.rotulo, l.rawId, l.nomeAlvo),
+    );
+
+  const linhasVinculadas = filtrarLinhas(todasVinculadas);
+  const linhasFora = filtrarLinhas(todasFora);
+  const linhasReserva = filtrarLinhas(todasReserva);
+  const linhasIgnorados = todosIgnorados.filter(
+    (i) => passaOrigem("csv") && passaBusca(i.chaveExport, i.nomeAlvo),
+  );
+
+  const totalGeral =
+    todasVinculadas.length + todasFora.length + todasReserva.length + todosIgnorados.length;
+  const totalFiltrado =
+    linhasVinculadas.length + linhasFora.length + linhasReserva.length + linhasIgnorados.length;
+
+  const rotuloAba = (nome: string, filtrado: number, total: number) =>
+    filtrando ? `${nome} (${filtrado} de ${total})` : `${nome} (${total})`;
+
+  const { pendentes } = vinculos;
   const pendentesManuais = posicoesManuais.pendentes;
   const totalPendentes = pendentes.length + pendentesManuais.length;
 
@@ -534,677 +390,209 @@ export default function VinculosPage() {
     <div className="flex flex-col gap-6">
       <Cabecalho />
 
-      <Card className={totalPendentes > 0 ? "border-amber-400/60" : undefined}>
-        <CardHeader>
-          <CardTitle>
-            Pendentes de vínculo {totalPendentes > 0 && `(${totalPendentes})`}
-          </CardTitle>
-          <CardDescription>
-            {totalPendentes > 0
-              ? "Enquanto houver pendências, a calculadora de aporte fica bloqueada — uma pendência distorceria os déficits silenciosamente."
-              : "Nenhum ativo pendente de vínculo. A calculadora de aporte está liberada."}
-          </CardDescription>
-        </CardHeader>
-        {totalPendentes > 0 && (
+      {totalPendentes > 0 ? (
+        <Card className="border-amber-400/60">
+          <CardHeader>
+            <CardTitle>Pendentes de vínculo ({totalPendentes})</CardTitle>
+            <CardDescription>
+              Enquanto houver pendências, a calculadora de aporte fica bloqueada — uma pendência
+              distorceria os déficits silenciosamente.
+            </CardDescription>
+          </CardHeader>
           <CardContent className="flex flex-col gap-4">
             {pendentes.map((pendente) => {
-              const key = chaveCsv(pendente.chaveExport);
-              const form = formsPendentes[key] ?? formInicial(alvos);
-              const salvando = salvandoChave === key;
+              const ref: RefLinha = {
+                key: chaveLinha("csv", pendente.chaveExport),
+                rawId: pendente.chaveExport,
+                origem: "csv",
+                rotulo: pendente.chaveExport,
+              };
               return (
-                <div
-                  key={key}
-                  className="flex flex-col gap-3 rounded-lg border border-amber-400/40 bg-amber-400/5 p-3"
-                >
-                  <p className="font-medium">
-                    {pendente.chaveExport}{" "}
-                    <span className="font-normal text-muted-foreground">
-                      — {formatCentavosParaReais(pendente.valorAtualCentavos)}
-                    </span>
-                  </p>
-
-                  <div className="flex flex-wrap items-end gap-3">
-                    <Field className="w-auto">
-                      <FieldLabel htmlFor={`modo-${key}`}>Resolução</FieldLabel>
-                      <select
-                        id={`modo-${key}`}
-                        className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
-                        value={form.modo}
-                        onChange={(e) =>
-                          atualizarFormPendente(key, {
-                            modo: e.target.value as ModoResolucao,
-                          })
-                        }
-                      >
-                        <option value="existente">Vincular a alvo existente</option>
-                        <option value="novo">Criar novo alvo</option>
-                        <option value="fora">Marcar fora da carteira</option>
-                        <option value="reserva">Marcar como reserva de emergência</option>
-                      </select>
-                    </Field>
-
-                    {form.modo === "existente" && (
-                      <Field className="w-auto">
-                        <FieldLabel htmlFor={`alvo-${key}`}>Alvo</FieldLabel>
-                        <select
-                          id={`alvo-${key}`}
-                          className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
-                          value={form.alvoId}
-                          onChange={(e) =>
-                            atualizarFormPendente(key, { alvoId: e.target.value })
-                          }
-                        >
-                          {alvos.length === 0 && <option value="">Nenhum alvo cadastrado</option>}
-                          {alvos.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.nome} ({formatBps(a.percentualAlvoBps)})
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    )}
-
-                    {form.modo === "novo" && (
-                      <>
-                        <Field className="w-auto">
-                          <FieldLabel htmlFor={`nome-${key}`}>
-                            Nome do alvo
-                          </FieldLabel>
-                          <Input
-                            id={`nome-${key}`}
-                            className="w-40"
-                            value={form.novoNome}
-                            onChange={(e) =>
-                              atualizarFormPendente(key, {
-                                novoNome: e.target.value,
-                              })
-                            }
-                          />
-                        </Field>
-                        <Field className="w-auto">
-                          <FieldLabel htmlFor={`percentual-${key}`}>
-                            Percentual (%)
-                          </FieldLabel>
-                          <Input
-                            id={`percentual-${key}`}
-                            className="w-24"
-                            inputMode="decimal"
-                            placeholder="12,5"
-                            value={form.novoPercentualTexto}
-                            onChange={(e) =>
-                              atualizarFormPendente(key, {
-                                novoPercentualTexto: e.target.value,
-                              })
-                            }
-                          />
-                        </Field>
-                      </>
-                    )}
-
-                    <Button
-                      size="sm"
-                      disabled={salvando}
-                      onClick={() => void handleResolverPendenteCsv(pendente.chaveExport)}
-                    >
-                      {salvando ? "Salvando…" : "Confirmar"}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={salvando}
-                      title={AVISO_IGNORAR}
-                      onClick={() => void handleIgnorarCsv(pendente.chaveExport)}
-                    >
-                      Ignorar (substituído por posição manual)
-                    </Button>
-                  </div>
-                </div>
+                <PendenteCard
+                  key={ref.key}
+                  item={ref}
+                  valor={valorOuTraco(pendente.valorAtualCentavos)}
+                  form={formsPendentes[ref.key] ?? formInicial(alvos)}
+                  alvos={alvos}
+                  salvando={salvandoChave === ref.key}
+                  onChange={(patch) => atualizarFormPendente(ref.key, patch)}
+                  onConfirmar={() => void resolverPendente(ref)}
+                  onIgnorar={() => setIgnorarAlvo(ref)}
+                />
               );
             })}
 
             {pendentesManuais.map((pendente) => {
-              const key = chaveManualKey(pendente.posicaoManualId);
-              const form = formsPendentes[key] ?? formInicial(alvos);
-              const salvando = salvandoChave === key;
+              const ref: RefLinha = {
+                key: chaveLinha("manual", pendente.posicaoManualId),
+                rawId: pendente.posicaoManualId,
+                origem: "manual",
+                rotulo: pendente.chaveManual,
+              };
               return (
-                <div
-                  key={key}
-                  className="flex flex-col gap-3 rounded-lg border border-amber-400/40 bg-amber-400/5 p-3"
-                >
-                  <p className="font-medium">
-                    {pendente.chaveManual}
-                    <BadgeManual />{" "}
-                    <span className="font-normal text-muted-foreground">
-                      — {pendente.descricao} ({pendente.instituicao}) —{" "}
-                      {pendente.valorAtualCentavos !== null
-                        ? formatCentavosParaReais(pendente.valorAtualCentavos)
-                        : "—"}
-                    </span>
-                  </p>
-
-                  <div className="flex flex-wrap items-end gap-3">
-                    <Field className="w-auto">
-                      <FieldLabel htmlFor={`modo-${key}`}>Resolução</FieldLabel>
-                      <select
-                        id={`modo-${key}`}
-                        className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
-                        value={form.modo}
-                        onChange={(e) =>
-                          atualizarFormPendente(key, {
-                            modo: e.target.value as ModoResolucao,
-                          })
-                        }
-                      >
-                        <option value="existente">Vincular a alvo existente</option>
-                        <option value="novo">Criar novo alvo</option>
-                        <option value="fora">Marcar fora da carteira</option>
-                        <option value="reserva">Marcar como reserva de emergência</option>
-                      </select>
-                    </Field>
-
-                    {form.modo === "existente" && (
-                      <Field className="w-auto">
-                        <FieldLabel htmlFor={`alvo-${key}`}>Alvo</FieldLabel>
-                        <select
-                          id={`alvo-${key}`}
-                          className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
-                          value={form.alvoId}
-                          onChange={(e) =>
-                            atualizarFormPendente(key, { alvoId: e.target.value })
-                          }
-                        >
-                          {alvos.length === 0 && <option value="">Nenhum alvo cadastrado</option>}
-                          {alvos.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.nome} ({formatBps(a.percentualAlvoBps)})
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    )}
-
-                    {form.modo === "novo" && (
-                      <>
-                        <Field className="w-auto">
-                          <FieldLabel htmlFor={`nome-${key}`}>Nome do alvo</FieldLabel>
-                          <Input
-                            id={`nome-${key}`}
-                            className="w-40"
-                            value={form.novoNome}
-                            onChange={(e) =>
-                              atualizarFormPendente(key, {
-                                novoNome: e.target.value,
-                              })
-                            }
-                          />
-                        </Field>
-                        <Field className="w-auto">
-                          <FieldLabel htmlFor={`percentual-${key}`}>Percentual (%)</FieldLabel>
-                          <Input
-                            id={`percentual-${key}`}
-                            className="w-24"
-                            inputMode="decimal"
-                            placeholder="12,5"
-                            value={form.novoPercentualTexto}
-                            onChange={(e) =>
-                              atualizarFormPendente(key, {
-                                novoPercentualTexto: e.target.value,
-                              })
-                            }
-                          />
-                        </Field>
-                      </>
-                    )}
-
-                    <Button
-                      size="sm"
-                      disabled={salvando}
-                      onClick={() =>
-                        void handleResolverPendenteManual(
-                          pendente.posicaoManualId,
-                          pendente.chaveManual,
-                        )
-                      }
-                    >
-                      {salvando ? "Salvando…" : "Confirmar"}
-                    </Button>
-                  </div>
-                </div>
+                <PendenteCard
+                  key={ref.key}
+                  item={ref}
+                  detalhe={`${pendente.descricao} (${pendente.instituicao})`}
+                  valor={valorOuTraco(pendente.valorAtualCentavos)}
+                  form={formsPendentes[ref.key] ?? formInicial(alvos)}
+                  alvos={alvos}
+                  salvando={salvandoChave === ref.key}
+                  onChange={(patch) => atualizarFormPendente(ref.key, patch)}
+                  onConfirmar={() => void resolverPendente(ref)}
+                />
               );
             })}
           </CardContent>
-        )}
-      </Card>
+        </Card>
+      ) : (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm"
+        >
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <p>
+            <span className="font-medium">Tudo vinculado — calculadora liberada.</span>{" "}
+            <span className="text-muted-foreground">
+              Nenhum ativo pendente de vínculo. A calculadora de aporte está liberada.
+            </span>
+          </p>
+        </div>
+      )}
 
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            Vinculados {linhasVinculadas.length > 0 && `(${linhasVinculadas.length})`}
-          </CardTitle>
-          <CardDescription>
-            Ativos já vinculados a um alvo. Revise ou corrija o vínculo se necessário.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {linhasVinculadas.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Nenhum ativo vinculado ainda.</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableTableHead
-                    sortDirection={vinculadosOrdenados.sortDirectionFor("rotulo")}
-                    onSort={() => vinculadosOrdenados.toggleSort("rotulo")}
-                  >
-                    Ativo
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={vinculadosOrdenados.sortDirectionFor("valorAtualCentavos")}
-                    onSort={() => vinculadosOrdenados.toggleSort("valorAtualCentavos")}
-                  >
-                    Valor atual
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={vinculadosOrdenados.sortDirectionFor("nomeAlvo")}
-                    onSort={() => vinculadosOrdenados.toggleSort("nomeAlvo")}
-                  >
-                    Alvo atual
-                  </SortableTableHead>
-                  <TableHead>Reatribuir para</TableHead>
-                  <TableHead>Ações</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {vinculadosOrdenados.sortedRows.map((v) => {
-                  const salvando = salvandoChave === v.key;
-                  return (
-                    <TableRow key={v.key}>
-                      <TableCell className="max-w-48 whitespace-normal break-words">
-                        {v.rotulo}
-                        {v.origem === "manual" && <BadgeManual />}
-                      </TableCell>
-                      <TableCell>
-                        {v.valorAtualCentavos !== null
-                          ? formatCentavosParaReais(v.valorAtualCentavos)
-                          : "—"}
-                      </TableCell>
-                      <TableCell>{v.nomeAlvo}</TableCell>
-                      <TableCell>
-                        <select
-                          className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
-                          value={reatribuirAlvoId[v.key] ?? v.alvoId}
-                          onChange={(e) =>
-                            setReatribuirAlvoId((prev) => ({
-                              ...prev,
-                              [v.key]: e.target.value,
-                            }))
-                          }
-                        >
-                          {alvos.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.nome}
-                            </option>
-                          ))}
-                        </select>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={salvando}
-                            onClick={() =>
-                              void (v.origem === "csv"
-                                ? handleReatribuirCsv(v.rawId)
-                                : handleReatribuirManual(v.rawId, v.rotulo))
-                            }
-                          >
-                            Salvar
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={salvando}
-                            onClick={() =>
-                              void (v.origem === "csv"
-                                ? handleMarcarForaDaCarteiraCsv(v.rawId)
-                                : handleMarcarForaDaCarteiraManual(v.rawId, v.rotulo))
-                            }
-                          >
-                            Marcar fora da carteira
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={salvando}
-                            onClick={() =>
-                              void (v.origem === "csv"
-                                ? handleMarcarReservaEmergenciaCsv(v.rawId)
-                                : handleMarcarReservaEmergenciaManual(v.rawId, v.rotulo))
-                            }
-                          >
-                            Marcar reserva de emergência
-                          </Button>
-                          {v.origem === "csv" && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={salvando}
-                              title={AVISO_IGNORAR}
-                              onClick={() => void handleIgnorarCsv(v.rawId)}
-                            >
-                              Ignorar (substituído por posição manual)
-                            </Button>
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            className="w-full sm:w-72"
+            type="search"
+            placeholder="Buscar por ativo, chave ou alvo…"
+            aria-label="Buscar ativos"
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+          />
+          <Select
+            aria-label="Filtrar por origem"
+            value={filtroOrigem}
+            onChange={(e) => setFiltroOrigem(e.target.value as FiltroOrigem)}
+          >
+            <option value="todos">Todos</option>
+            <option value="csv">CSV</option>
+            <option value="manual">Manual</option>
+          </Select>
+          <span className="text-sm text-muted-foreground" aria-live="polite">
+            {filtrando
+              ? `${totalFiltrado} de ${totalGeral} ativos`
+              : `${totalGeral} ativos resolvidos`}
+          </span>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          <span className="font-medium">Ignorar</span> (só ativos do CSV): {AVISO_IGNORAR} Pede
+          confirmação. As demais ações podem ser desfeitas a qualquer momento.
+        </p>
+      </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            Fora da carteira alvo{" "}
-            {linhasForaDaCarteira.length > 0 && `(${linhasForaDaCarteira.length})`}
-          </CardTitle>
-          <CardDescription>
-            Ativos legados reconhecidos mas que não participam dos cálculos nem recebem
-            aporte.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {linhasForaDaCarteira.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Nenhum ativo marcado como fora da carteira.</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableTableHead
-                    sortDirection={foraDaCarteiraOrdenados.sortDirectionFor("rotulo")}
-                    onSort={() => foraDaCarteiraOrdenados.toggleSort("rotulo")}
-                  >
-                    Ativo
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={foraDaCarteiraOrdenados.sortDirectionFor("valorAtualCentavos")}
-                    onSort={() => foraDaCarteiraOrdenados.toggleSort("valorAtualCentavos")}
-                  >
-                    Valor atual
-                  </SortableTableHead>
-                  <TableHead>Vincular a</TableHead>
-                  <TableHead>Ações</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {foraDaCarteiraOrdenados.sortedRows.map((f) => {
-                  const salvando = salvandoChave === f.key;
-                  return (
-                    <TableRow key={f.key}>
-                      <TableCell className="max-w-48 whitespace-normal break-words">
-                        {f.rotulo}
-                        {f.origem === "manual" && <BadgeManual />}
-                      </TableCell>
-                      <TableCell>
-                        {f.valorAtualCentavos !== null
-                          ? formatCentavosParaReais(f.valorAtualCentavos)
-                          : "—"}
-                      </TableCell>
-                      <TableCell>
-                        <select
-                          className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
-                          value={reatribuirAlvoId[f.key] ?? alvos[0]?.id ?? ""}
-                          onChange={(e) =>
-                            setReatribuirAlvoId((prev) => ({
-                              ...prev,
-                              [f.key]: e.target.value,
-                            }))
-                          }
-                        >
-                          {alvos.length === 0 && <option value="">Nenhum alvo cadastrado</option>}
-                          {alvos.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.nome}
-                            </option>
-                          ))}
-                        </select>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={salvando || alvos.length === 0}
-                            onClick={() =>
-                              void (f.origem === "csv"
-                                ? handleReatribuirCsv(f.rawId)
-                                : handleReatribuirManual(f.rawId, f.rotulo))
-                            }
-                          >
-                            Vincular
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={salvando}
-                            onClick={() =>
-                              void (f.origem === "csv"
-                                ? handleMarcarReservaEmergenciaCsv(f.rawId)
-                                : handleMarcarReservaEmergenciaManual(f.rawId, f.rotulo))
-                            }
-                          >
-                            Marcar reserva de emergência
-                          </Button>
-                          {f.origem === "csv" && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={salvando}
-                              title={AVISO_IGNORAR}
-                              onClick={() => void handleIgnorarCsv(f.rawId)}
-                            >
-                              Ignorar (substituído por posição manual)
-                            </Button>
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+      <Tabs defaultValue="vinculados">
+        <TabsList className="group-data-horizontal/tabs:h-auto flex-wrap">
+          <TabsTrigger value="vinculados" className="h-7 flex-none px-3">
+            {rotuloAba("Vinculados", linhasVinculadas.length, todasVinculadas.length)}
+          </TabsTrigger>
+          <TabsTrigger value="fora" className="h-7 flex-none px-3">
+            {rotuloAba("Fora da carteira", linhasFora.length, todasFora.length)}
+          </TabsTrigger>
+          <TabsTrigger value="reserva" className="h-7 flex-none px-3">
+            {rotuloAba("Reserva de emergência", linhasReserva.length, todasReserva.length)}
+          </TabsTrigger>
+          <TabsTrigger value="ignorados" className="h-7 flex-none px-3">
+            {rotuloAba("Ignorados", linhasIgnorados.length, todosIgnorados.length)}
+          </TabsTrigger>
+        </TabsList>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>
-            Reserva de emergência{" "}
-            {linhasReservaEmergencia.length > 0 && `(${linhasReservaEmergencia.length})`}
-          </CardTitle>
-          <CardDescription>
-            Ativos reconhecidos do export, mas isolados tanto da carteira alvo quanto do
-            balde &quot;Fora da carteira alvo&quot; — não entram nos déficits, na alocação
-            nem no aporte.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {linhasReservaEmergencia.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Nenhum ativo marcado como reserva de emergência.
-            </p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableTableHead
-                    sortDirection={reservaEmergenciaOrdenados.sortDirectionFor("rotulo")}
-                    onSort={() => reservaEmergenciaOrdenados.toggleSort("rotulo")}
-                  >
-                    Ativo
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={reservaEmergenciaOrdenados.sortDirectionFor(
-                      "valorAtualCentavos",
-                    )}
-                    onSort={() => reservaEmergenciaOrdenados.toggleSort("valorAtualCentavos")}
-                  >
-                    Valor atual
-                  </SortableTableHead>
-                  <TableHead>Vincular a</TableHead>
-                  <TableHead>Ações</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {reservaEmergenciaOrdenados.sortedRows.map((r) => {
-                  const salvando = salvandoChave === r.key;
-                  return (
-                    <TableRow key={r.key}>
-                      <TableCell className="max-w-48 whitespace-normal break-words">
-                        {r.rotulo}
-                        {r.origem === "manual" && <BadgeManual />}
-                      </TableCell>
-                      <TableCell>
-                        {r.valorAtualCentavos !== null
-                          ? formatCentavosParaReais(r.valorAtualCentavos)
-                          : "—"}
-                      </TableCell>
-                      <TableCell>
-                        <select
-                          className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
-                          value={reatribuirAlvoId[r.key] ?? alvos[0]?.id ?? ""}
-                          onChange={(e) =>
-                            setReatribuirAlvoId((prev) => ({
-                              ...prev,
-                              [r.key]: e.target.value,
-                            }))
-                          }
-                        >
-                          {alvos.length === 0 && <option value="">Nenhum alvo cadastrado</option>}
-                          {alvos.map((a) => (
-                            <option key={a.id} value={a.id}>
-                              {a.nome}
-                            </option>
-                          ))}
-                        </select>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap gap-1">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={salvando || alvos.length === 0}
-                            onClick={() =>
-                              void (r.origem === "csv"
-                                ? handleReatribuirCsv(r.rawId)
-                                : handleReatribuirManual(r.rawId, r.rotulo))
-                            }
-                          >
-                            Vincular
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={salvando}
-                            onClick={() =>
-                              void (r.origem === "csv"
-                                ? handleMarcarForaDaCarteiraCsv(r.rawId)
-                                : handleMarcarForaDaCarteiraManual(r.rawId, r.rotulo))
-                            }
-                          >
-                            Marcar fora da carteira
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+        <TabsContent value="vinculados" keepMounted className="flex flex-col gap-3 pt-3">
+          <p className="text-sm text-muted-foreground">
+            Ativos já vinculados a um alvo. Revise ou corrija o vínculo se necessário: escolha
+            outro alvo e clique em Salvar.
+          </p>
+          <TabelaCategoria
+            variante="vinculados"
+            linhas={linhasVinculadas}
+            filtrando={filtrando && todasVinculadas.length > 0}
+            mensagemVazio="Nenhum ativo vinculado ainda."
+            alvos={alvos}
+            salvandoChave={salvandoChave}
+            onAcao={(ref, acao) => void handleAcaoLinha(ref, acao)}
+            onPedirIgnorar={setIgnorarAlvo}
+            onLimparFiltro={limparFiltro}
+          />
+        </TabsContent>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Ignorados {ignorados.length > 0 && `(${ignorados.length})`}</CardTitle>
-          <CardDescription>
-            Ativos lidos do export mas substituídos por uma posição manual — o valor abaixo é
-            só referência do CSV, não usado no cálculo (o motor usa a posição manual).
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {ignorados.length === 0 ? (
-            <p className="text-sm text-muted-foreground">Nenhum ativo marcado como ignorado.</p>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableTableHead
-                    sortDirection={ignoradosOrdenados.sortDirectionFor("chaveExport")}
-                    onSort={() => ignoradosOrdenados.toggleSort("chaveExport")}
-                  >
-                    Chave do export
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={ignoradosOrdenados.sortDirectionFor("valorAtualCentavos")}
-                    onSort={() => ignoradosOrdenados.toggleSort("valorAtualCentavos")}
-                  >
-                    Valor no CSV (não usado no cálculo)
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={ignoradosOrdenados.sortDirectionFor("nomeAlvo")}
-                    onSort={() => ignoradosOrdenados.toggleSort("nomeAlvo")}
-                  >
-                    Alvo
-                  </SortableTableHead>
-                  <TableHead>Posição manual</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {ignoradosOrdenados.sortedRows.map((i) => (
-                  <TableRow key={i.chaveExport}>
-                    <TableCell className="max-w-48 whitespace-normal break-words">
-                      {i.chaveExport}
-                    </TableCell>
-                    <TableCell>{formatCentavosParaReais(i.valorAtualCentavos)}</TableCell>
-                    <TableCell>
-                      {i.nomeAlvo ?? (
-                        <span className="text-sm text-muted-foreground">
-                          Sem posição manual ainda
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      {i.posicaoManualPendente ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          render={
-                            <Link
-                              href={`/posicoes-manuais?alvoId=${encodeURIComponent(i.alvoId ?? "")}&descricaoSugerida=${encodeURIComponent(i.chaveExport)}`}
-                            />
-                          }
-                        >
-                          + Cadastrar posição manual
-                        </Button>
-                      ) : (
-                        <span className="text-sm text-muted-foreground">Já cadastrada</span>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+        <TabsContent value="fora" keepMounted className="flex flex-col gap-3 pt-3">
+          <p className="text-sm text-muted-foreground">
+            Ativos legados reconhecidos mas que não participam dos cálculos nem recebem aporte.
+          </p>
+          <TabelaCategoria
+            variante="fora"
+            linhas={linhasFora}
+            filtrando={filtrando && todasFora.length > 0}
+            mensagemVazio="Nenhum ativo marcado como fora da carteira."
+            alvos={alvos}
+            salvandoChave={salvandoChave}
+            onAcao={(ref, acao) => void handleAcaoLinha(ref, acao)}
+            onPedirIgnorar={setIgnorarAlvo}
+            onLimparFiltro={limparFiltro}
+          />
+        </TabsContent>
+
+        <TabsContent value="reserva" keepMounted className="flex flex-col gap-3 pt-3">
+          <p className="text-sm text-muted-foreground">
+            Ativos reconhecidos do export, mas isolados tanto da carteira alvo quanto do grupo
+            &quot;Fora da carteira&quot; — não entram nos déficits, na alocação nem no aporte.
+          </p>
+          <TabelaCategoria
+            variante="reserva"
+            linhas={linhasReserva}
+            filtrando={filtrando && todasReserva.length > 0}
+            mensagemVazio="Nenhum ativo marcado como reserva de emergência."
+            alvos={alvos}
+            salvandoChave={salvandoChave}
+            onAcao={(ref, acao) => void handleAcaoLinha(ref, acao)}
+            onPedirIgnorar={setIgnorarAlvo}
+            onLimparFiltro={limparFiltro}
+          />
+        </TabsContent>
+
+        <TabsContent value="ignorados" keepMounted className="flex flex-col gap-3 pt-3">
+          <p className="text-sm text-muted-foreground">
+            Ativos lidos do export mas substituídos por uma posição manual — o valor abaixo é só
+            referência do CSV, não usado no cálculo (o motor usa a posição manual).
+          </p>
+          <TabelaIgnorados
+            linhas={linhasIgnorados}
+            filtrando={filtrando && todosIgnorados.length > 0}
+            onLimparFiltro={limparFiltro}
+          />
+        </TabsContent>
+      </Tabs>
+
+      <Dialog
+        open={ignorarAlvo !== null}
+        onOpenChange={(aberto) => {
+          if (!aberto) setIgnorarAlvo(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Ignorar ativo?</DialogTitle>
+            <DialogDescription>
+              {ignorarAlvo && <>&quot;{ignorarAlvo.rotulo}&quot;: </>}
+              {AVISO_IGNORAR}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" />}>Cancelar</DialogClose>
+            <Button onClick={() => void confirmarIgnorar()}>Confirmar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -1214,9 +602,8 @@ function Cabecalho() {
     <div>
       <h1 className="text-2xl font-heading font-semibold tracking-tight">Vínculo de ativos</h1>
       <p className="text-sm text-muted-foreground">
-        Cada ativo do export ou posição manual precisa apontar para um alvo da carteira, ou
-        ser marcado como fora da carteira ou reserva de emergência, antes de calcular o
-        aporte.
+        Cada ativo do export ou posição manual precisa apontar para um alvo da carteira, ou ser
+        marcado como fora da carteira ou reserva de emergência, antes de calcular o aporte.
       </p>
     </div>
   );
