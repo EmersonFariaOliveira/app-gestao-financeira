@@ -19,14 +19,13 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    // "forks" em vez do default "threads": o pool de worker_threads do
-    // Vitest 4 falha nesta máquina (Node 26) com "Vitest failed to find
-    // the current suite" em TODO arquivo de teste, mesmo os pré-existentes
-    // e já verdes antes desta sessão — regressão de ambiente, não do
-    // código. "forks" (child_process) contorna o problema sem mudar
-    // nenhuma asserção; reavaliar quando a combinação Vitest/Node estável
-    // corrigir o pool de threads.
-    pool: "forks",
+    // "vmForks" em vez do default "threads": nesta máquina (Node 26.1.0 +
+    // Vitest 4) tanto "threads" quanto "forks" falham em TODO arquivo de
+    // teste com "Vitest failed to find the current suite" — regressão de
+    // ambiente, não do código. "vmForks" roda a suíte inteira verde sem
+    // mudar nenhuma asserção; reavaliar (voltar ao default) quando a
+    // combinação Vitest/Node corrigir os pools de threads/forks.
+    pool: "vmForks",
     coverage: {
       provider: "v8",
     },
