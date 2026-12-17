@@ -133,9 +133,9 @@
  * Paleta dos gráficos do dashboard (6.1) e histórico (6.7) — validada para
  * daltonismo/contraste, prefixada `--chart-*` para não colidir com os
  * tokens `--chart-1..5` do shadcn (usados em outro contexto, não
- * relacionados a estes gráficos). Cores de status (`good`/`critical`)
- * nunca mudam entre claro/escuro (mesma legibilidade em ambos); o resto
- * segue o tema. Duas formas de dark mode são suportadas propositalmente:
+ * relacionados a estes gráficos). Cor de status `good` não muda entre
+ * claro/escuro; `critical` clareia no escuro (contraste sobre o fundo escuro);
+ * o resto segue o tema. Duas formas de dark mode são suportadas propositalmente:
  * `prefers-color-scheme` (preferência do SO) e `[data-theme="dark"]` (um
  * futuro toggle manual) — o app ainda não tem toggle de tema, mas o token
  * já fica pronto para os dois casos sem precisar revisitar os componentes
@@ -171,6 +171,7 @@
     --chart-text-muted: #898781;
     --chart-gridline: #2c2c2a;
     --chart-baseline: #383835;
+    --chart-status-critical: #f07a7a;
     --chart-series-1-blue: #3987e5;
     --chart-series-2-orange: #d95926;
     --chart-series-3-green: #199e70;
@@ -192,6 +193,7 @@
   --chart-text-muted: #898781;
   --chart-gridline: #2c2c2a;
   --chart-baseline: #383835;
+  --chart-status-critical: #f07a7a;
   --chart-series-1-blue: #3987e5;
   --chart-series-2-orange: #d95926;
   --chart-series-3-green: #199e70;
