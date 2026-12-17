@@ -10,6 +10,7 @@ import {
   ESTADO_FORA,
   ESTADO_RESERVA,
   estadoVinculoAlvo,
+  type SnapshotEstadoVinculo,
 } from "@/services/mapeamento-service";
 
 // Serviço de posições manuais (T007, feature 002-posicoes-manuais-ajustes):
@@ -215,6 +216,8 @@ export interface VinculoPosicaoManualAtualizado {
   nomeAlvo: string | null;
   foraDaCarteira: boolean;
   reservaEmergencia: boolean;
+  /** Para `restaurarEstadoVinculo` (FR-039a). Em "novoAlvo" o desfazer restaura só o vínculo; o alvo criado permanece. */
+  snapshot: SnapshotEstadoVinculo[];
 }
 
 /**
@@ -286,7 +289,9 @@ async function vincularPosicaoManualAlvoExistente(
     );
   }
 
-  await prisma.$transaction((tx) => definirEstadoManual(tx, { posicaoManualId }, estadoVinculoAlvo(alvo.id)));
+  const snapshot = await prisma.$transaction((tx) =>
+    definirEstadoManual(tx, { posicaoManualId }, estadoVinculoAlvo(alvo.id)),
+  );
 
   return {
     posicaoManualId,
@@ -294,6 +299,7 @@ async function vincularPosicaoManualAlvoExistente(
     nomeAlvo: alvo.nome,
     foraDaCarteira: false,
     reservaEmergencia: false,
+    snapshot: [snapshot],
   };
 }
 
@@ -302,13 +308,14 @@ async function marcarPosicaoManualSemAlvo(
   posicaoManualId: string,
   estado: typeof ESTADO_FORA,
 ): Promise<VinculoPosicaoManualAtualizado> {
-  await prisma.$transaction((tx) => definirEstadoManual(tx, { posicaoManualId }, estado));
+  const snapshot = await prisma.$transaction((tx) => definirEstadoManual(tx, { posicaoManualId }, estado));
   return {
     posicaoManualId,
     alvoId: null,
     nomeAlvo: null,
     foraDaCarteira: estado.foraDaCarteira,
     reservaEmergencia: estado.reservaEmergencia,
+    snapshot: [snapshot],
   };
 }
 
@@ -331,7 +338,7 @@ async function vincularPosicaoManualNovoAlvo(
       },
     });
 
-    await definirEstadoManual(tx, { posicaoManualId }, estadoVinculoAlvo(alvo.id));
+    const snapshot = await definirEstadoManual(tx, { posicaoManualId }, estadoVinculoAlvo(alvo.id));
 
     return {
       posicaoManualId,
@@ -339,6 +346,7 @@ async function vincularPosicaoManualNovoAlvo(
       nomeAlvo: alvo.nome,
       foraDaCarteira: false,
       reservaEmergencia: false,
+      snapshot: [snapshot],
     };
   });
 }

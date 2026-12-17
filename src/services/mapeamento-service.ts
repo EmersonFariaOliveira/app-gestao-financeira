@@ -530,7 +530,8 @@ async function obterAlvoVigentePorId(alvoId: string) {
  * `vincularAtivo`). Em todos os casos o `ativo_mapeado` é criado ou
  * atualizado (upsert) e TODOS os flags de estado são reescritos juntos
  * (exclusão mútua; inclusive `ignorar_no_import`). O resultado inclui o
- * `snapshot` antes/depois para "Desfazer".
+ * `snapshot` antes/depois para "Desfazer" (FR-039a; em "novo alvo" o
+ * desfazer restaura só o vínculo — o alvo criado permanece).
  */
 export async function vincularAtivo(input: VincularAtivoInput): Promise<VinculoAtualizado> {
   if ("ignorarNoImport" in input && input.ignorarNoImport) {
@@ -556,26 +557,28 @@ async function vincularAlvoExistente(chaveExport: string, alvoId: string): Promi
       `vincularAtivo: alvo "${alvoId}" não encontrado na vigência aberta (vigencia_fim = null).`,
     );
   }
-  await prisma.$transaction((tx) => definirEstadoCsv(tx, chaveExport, estadoAlvo(alvo.id)));
+  const snapshot = await prisma.$transaction((tx) => definirEstadoCsv(tx, chaveExport, estadoAlvo(alvo.id)));
   return {
     chaveExport,
     alvoId: alvo.id,
     nomeAlvo: alvo.nome,
     foraDaCarteira: false,
     reservaEmergencia: false,
+    snapshot: [snapshot],
   };
 }
 
 /** Formas `{foraDaCarteira: true}` e `{reservaEmergencia: true}` — estados sem alvo. */
 async function marcarEstadoSemAlvo(chaveExport: string, estado: EstadoVinculo): Promise<VinculoAtualizado> {
-  await prisma.$transaction((tx) => definirEstadoCsv(tx, chaveExport, estado));
+  const snapshot = await prisma.$transaction((tx) => definirEstadoCsv(tx, chaveExport, estado));
   return {
     chaveExport,
     alvoId: null,
     nomeAlvo: null,
     foraDaCarteira: estado.foraDaCarteira,
     reservaEmergencia: estado.reservaEmergencia,
-    };
+    snapshot: [snapshot],
+  };
 }
 
 /**
@@ -596,13 +599,14 @@ async function vincularNovoAlvo(
         vigencia_fim: null,
       },
     });
-    await definirEstadoCsv(tx, chaveExport, estadoAlvo(alvo.id));
+    const snapshot = await definirEstadoCsv(tx, chaveExport, estadoAlvo(alvo.id));
     return {
       chaveExport,
       alvoId: alvo.id,
       nomeAlvo: alvo.nome,
       foraDaCarteira: false,
       reservaEmergencia: false,
+      snapshot: [snapshot],
     };
   });
 }
@@ -612,7 +616,7 @@ async function vincularNovoAlvo(
  * `ignorar_no_import = true` e zera alvo/fora/reserva. Ação de um clique.
  */
 async function marcarIgnoradoNoImport(chaveExport: string): Promise<VinculoAtualizado> {
-  await prisma.$transaction((tx) => definirEstadoCsv(tx, chaveExport, ESTADO_IGNORADO));
+  const snapshot = await prisma.$transaction((tx) => definirEstadoCsv(tx, chaveExport, ESTADO_IGNORADO));
   const substituta = await existePosicaoManualSubstituta(chaveExport);
   return {
     chaveExport,
@@ -622,6 +626,7 @@ async function marcarIgnoradoNoImport(chaveExport: string): Promise<VinculoAtual
     reservaEmergencia: false,
     ignorarNoImport: true,
     posicaoManualPendente: substituta === null,
+    snapshot: [snapshot],
   };
 }
 
