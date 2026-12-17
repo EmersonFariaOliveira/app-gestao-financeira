@@ -179,7 +179,9 @@ describe("dashboard-service", () => {
       expect(dados.pendentes).toEqual([
         { chaveExport: "ATIVO-PENDENTE", valorCentavos: 20_000 },
       ]);
-      expect(dados.qtdPendencias).toBe(0); // ATIVO-PENDENTE não tem ativo_mapeado nenhum.
+      // Feature 004 (FR-003): chave da sessão sem ativo_mapeado é PENDENTE/SEM_MAPEAMENTO
+      // e conta — a contagem agora é igual ao tamanho da lista `pendentes`.
+      expect(dados.qtdPendencias).toBe(1);
 
       const acoes = dados.alocacao.find((a) => a.alvoId === alvoAcoes.id)!;
       // 400_000 / 500_000 = 80% = 8000 bps; alvo = 6000 bps; desvio = +2000.
@@ -501,14 +503,9 @@ describe("dashboard-service", () => {
       expect(dados.patrimonioIgnoradoCentavos).toBe(90_000);
       expect(dados.pendentes).toEqual([{ chaveExport: "ATIVO-PENDENTE", valorCentavos: 20_000 }]);
       expect(dados.patrimonioPendenteCentavos).toBe(20_000);
-      // qtdPendencias vem de contarPendencias() (só conta registros
-      // ativo_mapeado existentes) — ATIVO-PENDENTE não tem nenhum registro,
-      // mesma convenção do teste acima ("app vazio... ATIVO-PENDENTE não tem
-      // ativo_mapeado nenhum"). O ponto central deste teste é que
-      // TESOURO-IGNORADO (que TEM registro, com ignorar_no_import=true) não
-      // contaria como pendência se tivesse contado — nenhum registro conta
-      // aqui, então 0.
-      expect(dados.qtdPendencias).toBe(0);
+      // Feature 004 (FR-003): ATIVO-PENDENTE (sem ativo_mapeado) é pendência do
+      // conjunto único; TESOURO-IGNORADO (ignorar_no_import) nunca conta.
+      expect(dados.qtdPendencias).toBe(1);
       expect(dados.patrimonioNaCarteiraCentavos).toBe(300_000);
 
       // Total = 300_000 (PRIO3) + 20_000 (pendente) = 320_000 — NUNCA soma
@@ -1028,8 +1025,12 @@ describe("dashboard-service", () => {
       const dados = await dashboardService.dadosDashboard();
       if (dados.vazio) throw new Error("não deveria ser vazio");
 
-      // O valor do vínculo zumbi entra na base "na carteira" (mesma regra do motor)...
-      expect(dados.patrimonioNaCarteiraCentavos).toBe(150_000);
+      // Feature 004 (R1): vínculo a alvo ENCERRADO é PENDENTE/ALVO_ENCERRADO — não
+      // entra mais na base "na carteira" e aparece em `pendentes`/`qtdPendencias`.
+      expect(dados.patrimonioNaCarteiraCentavos).toBe(100_000);
+      expect(dados.patrimonioPendenteCentavos).toBe(50_000);
+      expect(dados.pendentes).toEqual([{ chaveExport: "ATIVO-ZUMBI", valorCentavos: 50_000 }]);
+      expect(dados.qtdPendencias).toBe(1);
       // ...mas só o alvo vigente aparece em `alocacao` — o alvo fechado não é listado.
       expect(dados.alocacao).toHaveLength(1);
       expect(dados.alocacao[0].alvoId).toBe(alvoVigente.id);
@@ -1038,7 +1039,7 @@ describe("dashboard-service", () => {
       // não é bug novo).
       const somaAlocacao = dados.alocacao.reduce((acc, a) => acc + a.valorAtualCentavos, 0);
       expect(somaAlocacao).toBe(100_000);
-      expect(somaAlocacao).toBeLessThan(dados.patrimonioNaCarteiraCentavos);
+      expect(somaAlocacao).toBe(dados.patrimonioNaCarteiraCentavos);
     });
 
     describe("alocacaoPorTag", () => {
@@ -1636,5 +1637,80 @@ describe("dashboard-service", () => {
         executadoCentavos: 100_000,
       });
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Feature 004 (T008/T013): status único e conjunto único de pendências.
+// ---------------------------------------------------------------------------
+describe("dashboard-service — status único (feature 004)", () => {
+  it("qtdPendencias = pendentes de CSV da sessão vigente + manuais ativas pendentes (mesmo conjunto do painel)", async () => {
+    const alvo = await prisma.alvo.create({
+      data: { nome: "Único", percentual_alvo_bps: 10000, vigencia_inicio: new Date("2026-01-01") },
+    });
+    const sessao = await prisma.sessao_import.create({
+      data: {
+        mes_referencia: "2026-12",
+        data_export: new Date("2026-12-10"),
+        status: "VIGENTE",
+        instituicoes: JSON.stringify(["Itaú"]),
+      },
+    });
+    await prisma.posicao.createMany({
+      data: ["V", "SEM-MAP"].map((chave) => ({
+        sessao_import_id: sessao.id,
+        chave_export: chave,
+        instituicao: "Itaú",
+        quantidade: "1",
+        patrimonio_hoje_centavos: 1000,
+        tipo_grupo: "ACOES",
+      })),
+    });
+    await prisma.ativo_mapeado.createMany({
+      data: [{ chave_export: "V", alvo_id: alvo.id }, { chave_export: "FORA-DA-SESSAO" }],
+    });
+    // Manual pendente (sem snapshot): conta como pendência, fica fora do cálculo.
+    await prisma.posicao_manual.create({ data: { chave_manual: "M", instituicao: "B", descricao: "m" } });
+
+    const dados = await dashboardService.dadosDashboard();
+    if (dados.vazio) throw new Error("não deveria ser vazio");
+    expect(dados.qtdPendencias).toBe(2); // SEM-MAP (CSV) + M (manual); FORA-DA-SESSAO não conta
+    expect(dados.pendentes.map((p) => p.chaveExport)).toEqual(["SEM-MAP"]);
+    expect(dados.patrimonioTotalCentavos).toBe(2000);
+  });
+
+  it("manual vinculada sem snapshot na sessão vigente segue fora do cálculo; com snapshot entra pelo valor_atual", async () => {
+    const alvo = await prisma.alvo.create({
+      data: { nome: "Único", percentual_alvo_bps: 10000, vigencia_inicio: new Date("2026-01-01") },
+    });
+    const sessao = await prisma.sessao_import.create({
+      data: {
+        mes_referencia: "2026-12",
+        data_export: new Date("2026-12-10"),
+        status: "VIGENTE",
+        instituicoes: JSON.stringify(["Itaú"]),
+      },
+    });
+    const semSnap = await prisma.posicao_manual.create({
+      data: { chave_manual: "SEM-SNAP", instituicao: "B", descricao: "a", alvo_id: alvo.id },
+    });
+    const comSnap = await prisma.posicao_manual.create({
+      data: { chave_manual: "COM-SNAP", instituicao: "B", descricao: "b", alvo_id: alvo.id },
+    });
+    await prisma.posicao_manual_valor.create({
+      data: { posicao_manual_id: comSnap.id, sessao_import_id: sessao.id, valor_investido_centavos: 1, valor_atual_centavos: 777 },
+    });
+    const dados = await dashboardService.dadosDashboard();
+    if (dados.vazio) throw new Error("não deveria ser vazio");
+    expect(dados.patrimonioNaCarteiraCentavos).toBe(777);
+    expect(dados.qtdPendencias).toBe(0);
+    expect(semSnap.id).toBeTruthy();
+  });
+
+  it("sem sessão vigente, manual pendente ainda conta em qtdPendencias", async () => {
+    await prisma.posicao_manual.create({ data: { chave_manual: "M", instituicao: "B", descricao: "m" } });
+    const dados = await dashboardService.dadosDashboard();
+    expect(dados.vazio).toBe(true);
+    expect(dados.qtdPendencias).toBe(1);
   });
 });

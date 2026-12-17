@@ -1,6 +1,11 @@
 import { prisma } from "@/db/client";
+import { chaveCategoria, rotuloCanonico } from "@/core/categoria/categoria";
 import { getConfig } from "@/services/config-service";
-import { contarPendencias } from "@/services/mapeamento-service";
+import {
+  carregarStatusItens,
+  type ItemStatus,
+  type StatusItensCarregados,
+} from "@/services/status-itens-service";
 
 // Serviço de leitura do dashboard e histórico (T054, contracts/server-actions.md
 // "dashboard/histórico (telas 6.1 e 6.7)"). Camada de LEITURA PURA: nenhuma
@@ -123,6 +128,11 @@ export interface AlocacaoPorAlvo {
   desvioBps: number;
   /** `Math.abs(desvioBps) <= bandaToleranciaBps` — regra 8: só visual, não afeta nenhum cálculo. */
   dentroDaBanda: boolean;
+  /**
+   * Chaves/descrições dos itens VINCULADOS a este alvo (CSV: `chave_export`;
+   * manual: `chave_manual` e `descricao`) — usado pela busca por ativo.
+   */
+  ativos: string[];
 }
 
 /**
@@ -224,38 +234,6 @@ export interface DadosHistoricoOutput {
   sessoesSubstituidas: SessaoSubstituidaAuditoria[];
 }
 
-/**
- * Sessão VIGENTE mais recente (uma por `mes_referencia`, mas o dashboard
- * sempre mostra a mais recente entre todos os meses). Cópia intencional da
- * mesma query usada em `aporte-service.obterSessaoVigenteMaisRecente` — não
- * importada de lá (função privada daquele módulo) para não acoplar os dois
- * serviços por uma função interna; ambos os locais devem permanecer
- * idênticos se a regra mudar (só duas linhas de query, baixo risco de
- * divergência silenciosa).
- */
-async function obterSessaoVigenteMaisRecente() {
-  return prisma.sessao_import.findFirst({
-    where: { status: "VIGENTE" },
-    orderBy: [{ data_export: "desc" }, { criado_em: "desc" }],
-  });
-}
-
-/**
- * Quantidade de `posicao_manual` pendentes (mesmo critério de pendência de
- * `ativo_mapeado`: `alvo_id = null AND fora_da_carteira = false AND
- * reserva_emergencia = false`), independente de sessão (`posicao_manual` não
- * é filha de `sessao_import` — mesma decisão de
- * `aporte-service.listarPendenciasPosicoesManuais`). Query de contagem
- * direta (não `posicao-manual-service.listarPosicoesManuaisParaVinculo`, que
- * monta os 4 baldes com snapshot incluído) porque só o número é necessário
- * aqui — evitaria uma query extra de `posicao_manual_valor` sem uso.
- */
-async function contarPendenciasPosicoesManuais(): Promise<number> {
-  return prisma.posicao_manual.count({
-    where: { ativo: true, alvo_id: null, fora_da_carteira: false, reserva_emergencia: false },
-  });
-}
-
 interface ClassificacaoPosicoes {
   patrimonioTotalCentavos: number;
   patrimonioNaCarteiraCentavos: number;
@@ -264,154 +242,79 @@ interface ClassificacaoPosicoes {
   patrimonioPendenteCentavos: number;
   patrimonioIgnoradoCentavos: number;
   valorPorAlvoId: Map<string, number>;
+  ativosPorAlvoId: Map<string, string[]>;
   foraDaCarteira: AtivoComValor[];
   reservaEmergencia: AtivoComValor[];
   pendentes: AtivoComValor[];
 }
 
 /**
- * Consolida as posições de uma sessão por `chave_export` (mesma chave em
- * instituições diferentes = uma posição só, somando patrimônio — data-model.md)
- * e classifica cada uma em vinculada / fora-da-carteira / reserva-de-emergência /
- * pendente, espelhando EXATAMENTE a condição de exclusão de
- * `src/core/motor/deficit.ts` (`foraDaCarteira || alvoId === null` ⇒ fora da
- * base) para que `patrimonioNaCarteiraCentavos` seja idêntico ao
- * `patrimonioBaseCentavos` que o motor usaria hoje. `reserva_emergencia`
- * também tem `alvo_id = null` (invariante da aplicação), então já cairia na
- * mesma exclusão do motor — aqui ela é classificada num branch próprio, ANTES
- * do branch de "pendente", para ser exibida em um balde isolado em vez de
- * cair em `pendentes`. `ignorar_no_import` (também `alvo_id = null`) tem
- * PRIORIDADE MÁXIMA na classificação — checado ANTES de fora_da_carteira/
- * reserva_emergencia/alvo_id, mesma ordem de `mapeamento-service.
- * listarVinculos` — porque é um estado RESOLVIDO (substituído por
- * `posicao_manual`), não uma pendência.
+ * Classifica os itens (CSV da sessão vigente + posições manuais ativas) já
+ * carregados por `status-itens-service` em vinculada / fora-da-carteira /
+ * reserva-de-emergência / pendente / ignorada. A regra de status é a ÚNICA
+ * de `src/core/status` (feature 004, FR-001): IGNORADO → FORA → RESERVA →
+ * VINCULADO (alvo aberto) → PENDENTE. Um vínculo a alvo encerrado agora é
+ * PENDENTE (e aparece em `pendentes`), nunca "na carteira".
+ *
+ * `patrimonioNaCarteiraCentavos` continua idêntico ao
+ * `patrimonioBaseCentavos` do motor (só VINCULADO). Manual sem snapshot na
+ * sessão vigente (`valorCentavos === null`) segue FORA do cálculo — o aviso
+ * `MANUAL_SEM_VALOR` do painel é quem o sinaliza. Manual usa SEMPRE
+ * `valor_atual_centavos` (FR-006/SC-004).
  */
-async function classificarPosicoesDaSessao(sessaoId: string): Promise<ClassificacaoPosicoes> {
-  const posicoesBrutas = await prisma.posicao.findMany({
-    where: { sessao_import_id: sessaoId },
-    select: { chave_export: true, patrimonio_hoje_centavos: true },
-  });
-
-  const valorPorChave = new Map<string, number>();
-  for (const p of posicoesBrutas) {
-    valorPorChave.set(
-      p.chave_export,
-      (valorPorChave.get(p.chave_export) ?? 0) + p.patrimonio_hoje_centavos,
-    );
-  }
-
-  const chaves = Array.from(valorPorChave.keys());
-  const mapeamentos =
-    chaves.length > 0
-      ? await prisma.ativo_mapeado.findMany({ where: { chave_export: { in: chaves } } })
-      : [];
-  const mapaPorChave = new Map(mapeamentos.map((m) => [m.chave_export, m]));
-
-  let patrimonioTotalCentavos = 0;
+function classificarItens(itens: ItemStatus[]): ClassificacaoPosicoes {
   let patrimonioNaCarteiraCentavos = 0;
   let patrimonioForaDaCarteiraCentavos = 0;
   let patrimonioReservaEmergenciaCentavos = 0;
   let patrimonioPendenteCentavos = 0;
   let patrimonioIgnoradoCentavos = 0;
   const valorPorAlvoId = new Map<string, number>();
+  const ativosPorAlvoId = new Map<string, string[]>();
   const foraDaCarteira: AtivoComValor[] = [];
   const reservaEmergencia: AtivoComValor[] = [];
   const pendentes: AtivoComValor[] = [];
 
-  for (const [chaveExport, valorCentavos] of valorPorChave) {
-    const mapeamento = mapaPorChave.get(chaveExport);
-    const alvoId = mapeamento?.alvo_id ?? null;
-    const ignorarNoImportFlag = mapeamento?.ignorar_no_import ?? false;
-    const foraDaCarteiraFlag = mapeamento?.fora_da_carteira ?? false;
-    const reservaEmergenciaFlag = mapeamento?.reserva_emergencia ?? false;
-
-    if (ignorarNoImportFlag) {
-      // Estado RESOLVIDO com PRIORIDADE MÁXIMA (mesma ordem de
-      // mapeamento-service.listarVinculos) — excluído de todos os outros
-      // baldes/base do motor; nunca infla patrimonioPendenteCentavos nem
-      // patrimonioNaCarteiraCentavos.
-      patrimonioIgnoradoCentavos += valorCentavos;
-    } else if (foraDaCarteiraFlag) {
-      patrimonioForaDaCarteiraCentavos += valorCentavos;
-      foraDaCarteira.push({ chaveExport, valorCentavos });
-    } else if (reservaEmergenciaFlag) {
-      // Balde isolado próprio — nunca misturado com foraDaCarteira nem com
-      // a alocação por alvo (mesmo tratamento de exclusão da base, mas
-      // exibição separada).
-      patrimonioReservaEmergenciaCentavos += valorCentavos;
-      reservaEmergencia.push({ chaveExport, valorCentavos });
-    } else if (alvoId !== null) {
-      patrimonioNaCarteiraCentavos += valorCentavos;
-      valorPorAlvoId.set(alvoId, (valorPorAlvoId.get(alvoId) ?? 0) + valorCentavos);
-    } else {
-      // Pendente (ou chave sem NENHUM ativo_mapeado — mesmo tratamento
-      // defensivo de aporte-service.listarPendenciasDaSessao): fica de fora
-      // da base do motor e dos buckets fora-da-carteira/reserva-de-emergência;
-      // listado à parte.
-      patrimonioPendenteCentavos += valorCentavos;
-      pendentes.push({ chaveExport, valorCentavos });
+  for (const item of itens) {
+    // Itens VINCULADOS (inclusive manual sem snapshot) alimentam a busca por ativo.
+    if (item.status.status === "VINCULADO" && item.alvoId !== null) {
+      const lista = ativosPorAlvoId.get(item.alvoId) ?? [];
+      lista.push(item.chave);
+      if (item.descricao && item.descricao !== item.chave) lista.push(item.descricao);
+      ativosPorAlvoId.set(item.alvoId, lista);
     }
-  }
+    if (item.valorCentavos === null) continue;
+    const valorCentavos = item.valorCentavos;
+    const chaveExport = item.chave;
 
-  // posicao_manual (feature 002-posicoes-manuais-ajustes): mesma máquina de
-  // estados de ativo_mapeado, mas nunca é filha de sessao_import — para
-  // entrar no cálculo/exibição de UM mês específico, precisa ter um
-  // posicao_manual_valor cujo `sessao_import_id` seja EXATAMENTE a sessão
-  // vigente resolvida por `dadosDashboard` (nunca "último snapshot conhecido
-  // de qualquer sessão" — isso seria inconsistente com o tratamento de
-  // `posicao` acima, que também está sempre escopado à sessão específica).
-  // Uma posição manual ativa SEM snapshot nesta sessão é omitida
-  // silenciosamente (mesmo comportamento de
-  // aporte-service.montarContextoEntradaMotor, §2.2/§2.3): ainda não existe
-  // dado suficiente para ela entrar este mês, e isso não é um erro.
-  const posicoesManuaisAtivas = await prisma.posicao_manual.findMany({
-    where: { ativo: true },
-  });
-  if (posicoesManuaisAtivas.length > 0) {
-    const snapshots = await prisma.posicao_manual_valor.findMany({
-      where: {
-        sessao_import_id: sessaoId,
-        posicao_manual_id: { in: posicoesManuaisAtivas.map((p) => p.id) },
-      },
-    });
-    const snapshotPorPosicaoManualId = new Map(snapshots.map((s) => [s.posicao_manual_id, s]));
-
-    for (const posicaoManual of posicoesManuaisAtivas) {
-      const snapshot = snapshotPorPosicaoManualId.get(posicaoManual.id);
-      if (!snapshot) continue;
-
-      // FR-006/SC-004 (inviolável): patrimônio SEMPRE usa
-      // valor_atual_centavos — valor_investido_centavos nunca entra em
-      // nenhum cálculo/exibição de patrimônio.
-      const valorCentavos = snapshot.valor_atual_centavos;
-      const chaveExport = posicaoManual.chave_manual;
-
-      if (posicaoManual.fora_da_carteira) {
+    switch (item.status.status) {
+      case "IGNORADO":
+        // Estado RESOLVIDO: excluído de todos os baldes e do total.
+        patrimonioIgnoradoCentavos += valorCentavos;
+        break;
+      case "FORA_DA_CARTEIRA":
         patrimonioForaDaCarteiraCentavos += valorCentavos;
         foraDaCarteira.push({ chaveExport, valorCentavos });
-      } else if (posicaoManual.reserva_emergencia) {
+        break;
+      case "RESERVA":
         patrimonioReservaEmergenciaCentavos += valorCentavos;
         reservaEmergencia.push({ chaveExport, valorCentavos });
-      } else if (posicaoManual.alvo_id !== null) {
+        break;
+      case "VINCULADO":
         patrimonioNaCarteiraCentavos += valorCentavos;
-        valorPorAlvoId.set(
-          posicaoManual.alvo_id,
-          (valorPorAlvoId.get(posicaoManual.alvo_id) ?? 0) + valorCentavos,
-        );
-      } else {
+        if (item.alvoId !== null) {
+          valorPorAlvoId.set(item.alvoId, (valorPorAlvoId.get(item.alvoId) ?? 0) + valorCentavos);
+        }
+        break;
+      case "PENDENTE":
         patrimonioPendenteCentavos += valorCentavos;
         pendentes.push({ chaveExport, valorCentavos });
-      }
+        break;
     }
   }
 
-  // patrimonioTotalCentavos = soma dos baldes que NÃO excluem a posição da
-  // exibição (na carteira + fora da carteira + reserva de emergência +
-  // pendente) — NUNCA soma patrimonioIgnoradoCentavos, que é um estado
-  // RESOLVIDO excluído de TODAS as somas do sistema (ver nota de design no
-  // topo do arquivo e aporte-service.montarContextoEntradaMotor, que já
-  // exclui `ignorar_no_import` "INTEIRAMENTE da consolidação do CSV").
-  patrimonioTotalCentavos =
+  // Total = soma dos baldes que NÃO excluem a posição da exibição; nunca
+  // soma `patrimonioIgnoradoCentavos` (estado resolvido).
+  const patrimonioTotalCentavos =
     patrimonioNaCarteiraCentavos +
     patrimonioForaDaCarteiraCentavos +
     patrimonioReservaEmergenciaCentavos +
@@ -425,6 +328,7 @@ async function classificarPosicoesDaSessao(sessaoId: string): Promise<Classifica
     patrimonioPendenteCentavos,
     patrimonioIgnoradoCentavos,
     valorPorAlvoId,
+    ativosPorAlvoId,
     foraDaCarteira,
     reservaEmergencia,
     pendentes,
@@ -448,25 +352,34 @@ function agruparAlocacaoPorTag(
   valorPorAlvoId: Map<string, number>,
   patrimonioNaCarteiraCentavos: number,
   bandaToleranciaBps: number,
+  /** Tags de TODAS as vigências (mesma base de `alvo-service.listarCategorias`) para o rótulo canônico. */
+  todasAsTags: string[] = [],
 ): AlocacaoPorTag[] {
   interface Acumulador {
+    rotulo: string;
     qtdAlvos: number;
     percentualAlvoBps: number;
     valorAtualCentavos: number;
   }
+  // Agrupa pela chave CANÔNICA (FR-036) e exibe o rótulo canônico, igual a
+  // `listarCategorias` — assim cor (corParaTag do rótulo) e agrupamento
+  // coincidem em todas as telas.
+  const rotulos = rotuloCanonico([...todasAsTags, ...alvosVigentes.map((a) => a.tag ?? "")]);
   const grupos = new Map<string, Acumulador>();
 
   for (const alvo of alvosVigentes) {
-    const tag = alvo.tag ?? SEM_TAG;
+    const chaveBruta = alvo.tag === null ? "" : chaveCategoria(alvo.tag);
+    const chave = chaveBruta === "" ? SEM_TAG : chaveBruta;
+    const rotulo = chave === SEM_TAG ? SEM_TAG : (rotulos.get(chave) ?? (alvo.tag as string).trim());
     const valorAtualCentavos = valorPorAlvoId.get(alvo.id) ?? 0;
-    const acc = grupos.get(tag) ?? { qtdAlvos: 0, percentualAlvoBps: 0, valorAtualCentavos: 0 };
+    const acc = grupos.get(chave) ?? { rotulo, qtdAlvos: 0, percentualAlvoBps: 0, valorAtualCentavos: 0 };
     acc.qtdAlvos += 1;
     acc.percentualAlvoBps += alvo.percentual_alvo_bps;
     acc.valorAtualCentavos += valorAtualCentavos;
-    grupos.set(tag, acc);
+    grupos.set(chave, acc);
   }
 
-  const resultado: AlocacaoPorTag[] = Array.from(grupos.entries()).map(([tag, acc]) => {
+  const resultado: AlocacaoPorTag[] = Array.from(grupos.values()).map((acc) => {
     const percentualAtualBps =
       patrimonioNaCarteiraCentavos > 0
         ? Math.trunc((acc.valorAtualCentavos * 10000) / patrimonioNaCarteiraCentavos)
@@ -474,7 +387,7 @@ function agruparAlocacaoPorTag(
     const desvioBps = percentualAtualBps - acc.percentualAlvoBps;
 
     return {
-      tag,
+      tag: acc.rotulo,
       qtdAlvos: acc.qtdAlvos,
       percentualAlvoBps: acc.percentualAlvoBps,
       valorAtualCentavos: acc.valorAtualCentavos,
@@ -503,29 +416,32 @@ function agruparAlocacaoPorTag(
  * `aporte-service.montarContextoEntradaMotor` — o dashboard é a TELA INICIAL
  * do app e precisa ser sempre renderizável.
  */
-export async function dadosDashboard(): Promise<DadosDashboardOutput> {
-  const [sessao, bandaToleranciaBps, qtdPendenciasCsv, qtdPendenciasManuais] = await Promise.all([
-    obterSessaoVigenteMaisRecente(),
+export async function dadosDashboard(carregado?: StatusItensCarregados): Promise<DadosDashboardOutput> {
+  const [status, bandaToleranciaBps] = await Promise.all([
+    carregado ? Promise.resolve(carregado) : carregarStatusItens(),
     getConfig("banda_tolerancia_bps"),
-    contarPendencias(),
-    // posicao_manual não é filha de sessao_import — pendência manual conta
-    // mesmo no branch "vazio" (sem sessão vigente nenhuma), mesma decisão já
-    // tomada em aporte-service.listarPendencias.
-    contarPendenciasPosicoesManuais(),
   ]);
-  const qtdPendencias = qtdPendenciasCsv + qtdPendenciasManuais;
+  // Conjunto ÚNICO de pendências (CSV da sessão vigente + manuais ativas),
+  // o mesmo do painel, do menu e da calculadora — mesmo sem sessão vigente
+  // a pendência manual conta.
+  const qtdPendencias = status.pendencias.length;
+  const sessao = status.sessao;
 
   if (!sessao) {
     return { vazio: true, bandaToleranciaBps, qtdPendencias };
   }
 
-  const [classificacao, alvosVigentes] = await Promise.all([
-    classificarPosicoesDaSessao(sessao.id),
-    prisma.alvo.findMany({
+  const classificacao = classificarItens(status.itens);
+  const alvosVigentes = (
+    await prisma.alvo.findMany({
       where: { vigencia_fim: null, ativo: true },
       orderBy: { criado_em: "asc" },
-    }),
-  ]);
+    })
+  );
+
+  const todasAsTags = (await prisma.alvo.findMany({ where: { tag: { not: null } }, select: { tag: true } }))
+    .map((r) => r.tag)
+    .filter((t): t is string => t !== null);
 
   const alocacao: AlocacaoPorAlvo[] = alvosVigentes.map((alvo) => {
     const valorAtualCentavos = classificacao.valorPorAlvoId.get(alvo.id) ?? 0;
@@ -543,6 +459,7 @@ export async function dadosDashboard(): Promise<DadosDashboardOutput> {
       percentualAtualBps,
       desvioBps,
       dentroDaBanda: Math.abs(desvioBps) <= bandaToleranciaBps,
+      ativos: classificacao.ativosPorAlvoId.get(alvo.id) ?? [],
     };
   });
 
@@ -551,13 +468,14 @@ export async function dadosDashboard(): Promise<DadosDashboardOutput> {
     classificacao.valorPorAlvoId,
     classificacao.patrimonioNaCarteiraCentavos,
     bandaToleranciaBps,
+    todasAsTags,
   );
 
   return {
     vazio: false,
     sessaoImportId: sessao.id,
-    dataExport: sessao.data_export,
-    mesReferencia: sessao.mes_referencia,
+    dataExport: sessao.dataExport,
+    mesReferencia: sessao.mesRef,
     patrimonioTotalCentavos: classificacao.patrimonioTotalCentavos,
     patrimonioNaCarteiraCentavos: classificacao.patrimonioNaCarteiraCentavos,
     patrimonioForaDaCarteiraCentavos: classificacao.patrimonioForaDaCarteiraCentavos,
