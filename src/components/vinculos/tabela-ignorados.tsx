@@ -81,10 +81,11 @@ export function TabelaIgnorados({
           </SortableTableHead>
           <SortableTableHead
             className="text-right"
+            title="Valor no CSV (não usado no cálculo)"
             sortDirection={ordenados.sortDirectionFor("valorAtualCentavos")}
             onSort={() => ordenados.toggleSort("valorAtualCentavos")}
           >
-            Valor no CSV (não usado no cálculo)
+            Valor no CSV
           </SortableTableHead>
           <SortableTableHead
             sortDirection={ordenados.sortDirectionFor("nomeAlvo")}
