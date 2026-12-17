@@ -218,8 +218,54 @@ export async function editarDividendo(
   return paraDividendoDto(atualizado);
 }
 
-/** Exclui um dividendo AINDA disponível. Recusa com erro claro se já utilizado. */
-export async function excluirDividendo(id: string): Promise<void> {
-  await exigirDividendoDisponivel(id);
+/** Estado mínimo de um dividendo excluído, suficiente para `restaurarDividendo` (desfazer). */
+export interface DividendoSnapshot {
+  id: string;
+  chaveExport: string;
+  mesReferencia: string;
+  valorCentavos: number;
+  criadoEm: Date;
+}
+
+/**
+ * Exclui um dividendo AINDA disponível (`aporte_id = null`) e devolve o
+ * snapshot para desfazer. Recusa com erro claro se já utilizado.
+ */
+export async function excluirDividendo(id: string): Promise<DividendoSnapshot> {
+  const d = await exigirDividendoDisponivel(id);
   await prisma.dividendo.delete({ where: { id } });
+  return {
+    id: d.id,
+    chaveExport: d.chave_export,
+    mesReferencia: d.mes_referencia,
+    valorCentavos: d.valor_centavos,
+    criadoEm: d.criado_em,
+  };
+}
+
+/**
+ * Desfaz `excluirDividendo`: recria o lançamento (disponível, `aporte_id =
+ * null`) com os mesmos campos. Erro claro se o id já existe ou se a chave
+ * deixou de ser conhecida.
+ */
+export async function restaurarDividendo(snapshot: DividendoSnapshot): Promise<DividendoDto> {
+  validarMesReferencia(snapshot.mesReferencia);
+  if (!(snapshot.valorCentavos > 0)) {
+    throw new Error("restaurarDividendo: valorCentavos deve ser > 0.");
+  }
+  await exigirAtivoConhecido(snapshot.chaveExport);
+  const existente = await prisma.dividendo.findUnique({ where: { id: snapshot.id } });
+  if (existente) {
+    throw new Error(`Dividendo "${snapshot.id}" já existe — nada a restaurar.`);
+  }
+  const criado = await prisma.dividendo.create({
+    data: {
+      id: snapshot.id,
+      chave_export: snapshot.chaveExport,
+      mes_referencia: snapshot.mesReferencia,
+      valor_centavos: snapshot.valorCentavos,
+      criado_em: snapshot.criadoEm,
+    },
+  });
+  return paraDividendoDto(criado);
 }

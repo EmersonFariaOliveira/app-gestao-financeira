@@ -415,4 +415,29 @@ describe("dividendo-service", () => {
       expect(conteudo).not.toMatch(/dividendo/i);
     });
   });
+
+  describe("excluir + restaurar (desfazer)", () => {
+    it("excluirDividendo devolve snapshot e restaurarDividendo recria com os mesmos campos", async () => {
+      await criarAtivoConhecido("PRIO3");
+      const d = await dividendoService.lancarDividendo({ chaveExport: "PRIO3", mesReferencia: "2026-07", valorCentavos: 1234 });
+      const snap = await dividendoService.excluirDividendo(d.id);
+      expect(snap).toMatchObject({ id: d.id, chaveExport: "PRIO3", mesReferencia: "2026-07", valorCentavos: 1234 });
+      expect((await dividendoService.listarDividendos()).totalDisponivelCentavos).toBe(0);
+
+      const r = await dividendoService.restaurarDividendo(snap);
+      expect(r).toMatchObject({ id: d.id, valorCentavos: 1234, aporteId: null });
+      expect(r.criadoEm.getTime()).toBe(d.criadoEm.getTime());
+      expect((await dividendoService.listarDividendos()).totalDisponivelCentavos).toBe(1234);
+      await expect(dividendoService.restaurarDividendo(snap)).rejects.toThrow(/já existe/);
+    });
+
+    it("dividendo utilizado não pode ser excluído", async () => {
+      await criarAtivoConhecido("PRIO3");
+      const ap = await criarAporteQualquer();
+      const d = await prisma.dividendo.create({
+        data: { chave_export: "PRIO3", mes_referencia: "2026-06", valor_centavos: 10, aporte_id: ap.id },
+      });
+      await expect(dividendoService.excluirDividendo(d.id)).rejects.toThrow(/utilizado/);
+    });
+  });
 });
