@@ -628,10 +628,12 @@ describe("rendimento-service", () => {
         sessaoFimId: fim.id,
       });
 
-      // DDD11 fica de fora dos DOIS totais — nem o valorAtual de início
-      // (20_000) nem o de fim (22_000) entram na soma.
-      expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(100_000);
-      expect(resultado.consolidado.pontoInicio.valorInvestidoCentavos).toBe(80_000);
+      // AJUSTE (pontos por sessão): pontoInicio reflete a sessão início por si
+      // só, então DDD11 (20_000/15_000, investido resolvível no início) entra
+      // nele; pontoFim exclui DDD11 (sem investido no fim). O rendimento do
+      // PERÍODO segue excluindo DDD11 dos dois lados (regra intencional).
+      expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(120_000);
+      expect(resultado.consolidado.pontoInicio.valorInvestidoCentavos).toBe(95_000);
       expect(resultado.consolidado.pontoFim.valorAtualCentavos).toBe(110_000);
       expect(resultado.consolidado.pontoFim.valorInvestidoCentavos).toBe(80_000);
       // rendimento(fim) = 110_000 - 80_000 = 30_000; rendimento(início) = 100_000 - 80_000 = 20_000
@@ -659,10 +661,11 @@ describe("rendimento-service", () => {
       expect(resultado.vazio).toBe(false);
       expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(100_000);
       expect(resultado.consolidado.pontoInicio.valorInvestidoCentavos).toBe(80_000);
-      // FFF11 (40_000/40_000) NÃO entra no total de fim, pois estava ausente
-      // no início — só AAA11 (110_000/80_000) contribui.
-      expect(resultado.consolidado.pontoFim.valorAtualCentavos).toBe(110_000);
-      expect(resultado.consolidado.pontoFim.valorInvestidoCentavos).toBe(80_000);
+      // AJUSTE (pontos por sessão): pontoFim reflete a sessão fim inteira,
+      // incluindo FFF11 (40_000/40_000); o rendimento do PERÍODO continua
+      // contando só AAA11 (presente nas duas pontas).
+      expect(resultado.consolidado.pontoFim.valorAtualCentavos).toBe(150_000);
+      expect(resultado.consolidado.pontoFim.valorInvestidoCentavos).toBe(120_000);
       expect(resultado.consolidado.rendimentoCentavos).toBe(10_000);
     });
 
@@ -682,10 +685,11 @@ describe("rendimento-service", () => {
       });
 
       expect(resultado.vazio).toBe(false);
-      // GGG11 (30_000/25_000) NÃO entra no total de início, pois estava
-      // ausente no fim — só AAA11 contribui.
-      expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(100_000);
-      expect(resultado.consolidado.pontoInicio.valorInvestidoCentavos).toBe(80_000);
+      // AJUSTE (pontos por sessão): pontoInicio reflete a sessão início por si
+      // só, incluindo GGG11 (30_000/25_000); pontoFim (sem GGG11, vendida) e o
+      // rendimento do PERÍODO (só AAA11) ficam inalterados.
+      expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(130_000);
+      expect(resultado.consolidado.pontoInicio.valorInvestidoCentavos).toBe(105_000);
       expect(resultado.consolidado.pontoFim.valorAtualCentavos).toBe(110_000);
       expect(resultado.consolidado.pontoFim.valorInvestidoCentavos).toBe(80_000);
       expect(resultado.consolidado.rendimentoCentavos).toBe(10_000);
@@ -705,8 +709,10 @@ describe("rendimento-service", () => {
         sessaoFimId: fim.id,
       });
 
-      expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(0);
-      expect(resultado.consolidado.pontoInicio.valorInvestidoCentavos).toBeNull();
+      // AJUSTE: pontoInicio reflete a sessão início (EEE11 com investido real);
+      // pontoFim, sem nenhuma chave, segue 0/null.
+      expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(30_000);
+      expect(resultado.consolidado.pontoInicio.valorInvestidoCentavos).toBe(25_000);
       expect(resultado.consolidado.pontoFim.valorAtualCentavos).toBe(0);
       expect(resultado.consolidado.pontoFim.valorInvestidoCentavos).toBeNull();
       expect(resultado.consolidado.rendimentoCentavos).toBeNull();
@@ -950,10 +956,10 @@ describe("rendimento-service", () => {
       const resultado = await rendimentoService.dadosRendimento({ tipo: "DESDE_INICIO" });
 
       expect(resultado.semPeriodoAnteriorParaComparacao).toBe(true);
-      // CCC11 não tem valorInvestidoCentavos resolvível → excluída dos totais
-      // (mesma regra de consolidadoDoPeriodo para duas sessões: "nunca um
-      // número parcial disfarçado de completo"), valorAtualCentavos fica 0.
-      expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(0);
+      // CCC11 não tem valorInvestidoCentavos resolvível → investido null
+      // (FR-010). AJUSTE: o valor atual real (50_000) é mantido, em vez de 0
+      // (nenhuma chave resolvível = só "sem base para rendimento").
+      expect(resultado.consolidado.pontoInicio.valorAtualCentavos).toBe(50_000);
       expect(resultado.consolidado.pontoInicio.valorInvestidoCentavos).toBeNull();
       expect(resultado.consolidado.rendimentoCentavos).toBeNull();
       expect(resultado.consolidado.rendimentoPct).toBeNull();
@@ -1197,7 +1203,74 @@ describe("rendimento-service", () => {
 
       expect(buckets.porAlvo).toHaveLength(1);
       expect(buckets.porAlvo[0].rendimento.rendimentoCentavos).toBeNull();
-      expect(buckets.porAlvo[0].rendimento.pontoInicio.valorInvestidoCentavos).toBeNull();
+      // AJUSTE: pontoInicio reflete a sessão início (investido real 8_000);
+      // o período segue null; pontoFim (ativo vendido) fica 0/null.
+      expect(buckets.porAlvo[0].rendimento.pontoInicio.valorInvestidoCentavos).toBe(8_000);
+      expect(buckets.porAlvo[0].rendimento.pontoFim.valorAtualCentavos).toBe(0);
+      expect(buckets.porAlvo[0].rendimento.pontoFim.valorInvestidoCentavos).toBeNull();
+    });
+
+    it("alvo com ativo só na sessão fim (novo): pontoFim reflete a sessão fim; rendimento do período null", async () => {
+      const inicio = await criarSessao("2026-07");
+      const fim = await criarSessao("2026-08");
+      const alvo = await prisma.alvo.create({
+        data: { nome: "Alvo novo", percentual_alvo_bps: 1000, vigencia_inicio: new Date("2026-01-01") },
+      });
+      await prisma.ativo_mapeado.create({ data: { chave_export: "NOVO3", alvo_id: alvo.id } });
+      await criarPosicao(fim.id, "NOVO3", 12_000, 10_000);
+
+      const buckets = await rendimentoService.calcularRendimentoPorBucket(inicio.id, fim.id);
+      const r = buckets.porAlvo[0].rendimento;
+
+      expect(r.pontoFim.valorAtualCentavos).toBe(12_000);
+      expect(r.pontoFim.valorInvestidoCentavos).toBe(10_000);
+      expect(r.pontoFim.rendimentoCentavos).toBe(2_000);
+      expect(r.rendimentoCentavos).toBeNull();
+      expect(r.rendimentoPct).toBeNull();
+    });
+
+    it("tag misturando ativo antigo e ativo novo: pontoFim soma os dois; período conta só o antigo", async () => {
+      const inicio = await criarSessao("2026-07");
+      const fim = await criarSessao("2026-08");
+      const alvo = await prisma.alvo.create({
+        data: { nome: "Alvo misto", percentual_alvo_bps: 1000, tag: "MISTO", vigencia_inicio: new Date("2026-01-01") },
+      });
+      await prisma.ativo_mapeado.create({ data: { chave_export: "VELHO3", alvo_id: alvo.id } });
+      await prisma.ativo_mapeado.create({ data: { chave_export: "NOVO4", alvo_id: alvo.id } });
+      await criarPosicao(inicio.id, "VELHO3", 10_000, 8_000);
+      await criarPosicao(fim.id, "VELHO3", 11_000, 8_000);
+      await criarPosicao(fim.id, "NOVO4", 5_000, 4_000);
+
+      const buckets = await rendimentoService.calcularRendimentoPorBucket(inicio.id, fim.id);
+      const r = buckets.porTag.find((t) => t.tag === "MISTO")!.rendimento;
+
+      expect(r.pontoFim.valorAtualCentavos).toBe(16_000);
+      expect(r.pontoFim.valorInvestidoCentavos).toBe(12_000);
+      expect(r.pontoFim.rendimentoCentavos).toBe(4_000);
+      // período: só VELHO3 -> (11_000-8_000) - (10_000-8_000) = 1_000
+      expect(r.rendimentoCentavos).toBe(1_000);
+      expect(r.pontoInicio.valorAtualCentavos).toBe(10_000);
+    });
+
+    it("ativo vendido (só no início): pontoFim sem ele; pontoInicio o inclui", async () => {
+      const inicio = await criarSessao("2026-07");
+      const fim = await criarSessao("2026-08");
+      const alvo = await prisma.alvo.create({
+        data: { nome: "Alvo venda", percentual_alvo_bps: 1000, vigencia_inicio: new Date("2026-01-01") },
+      });
+      await prisma.ativo_mapeado.create({ data: { chave_export: "MANT3", alvo_id: alvo.id } });
+      await prisma.ativo_mapeado.create({ data: { chave_export: "VEND3", alvo_id: alvo.id } });
+      await criarPosicao(inicio.id, "MANT3", 10_000, 8_000);
+      await criarPosicao(inicio.id, "VEND3", 3_000, 2_500);
+      await criarPosicao(fim.id, "MANT3", 11_000, 8_000);
+
+      const buckets = await rendimentoService.calcularRendimentoPorBucket(inicio.id, fim.id);
+      const r = buckets.porAlvo[0].rendimento;
+
+      expect(r.pontoFim.valorAtualCentavos).toBe(11_000);
+      expect(r.pontoFim.valorInvestidoCentavos).toBe(8_000);
+      expect(r.pontoInicio.valorAtualCentavos).toBe(13_000);
+      expect(r.rendimentoCentavos).toBe(1_000);
     });
 
     it("foraDaCarteira: um item por chave, NUNCA agregado num único número", async () => {

@@ -682,6 +682,36 @@ describe("RendimentoPage — coluna 'Rendimento total' (pontoFim.rendimentoCenta
     expect(within(linhaAlvo).getByText("R$ 300,00")).toBeTruthy();
     expect(within(linhaAlvo).getByText("R$ 15,00")).toBeTruthy();
   });
+
+  it("linha de alvo com ativo novo só na sessão fim: mostra valor atual/investido/rendimento total reais E 'sem histórico' no rendimento do período", async () => {
+    const alvoNovo: RendimentoPorAlvo = {
+      alvoId: "alvo-novo",
+      nomeAlvo: "Alvo Novo",
+      tag: "A-AÇÕES",
+      rendimento: periodoComValores({
+        rendimentoCentavos: null, // período: sem chave nas duas pontas
+        rendimentoPct: null,
+        valorInvestidoCentavos: 400_00,
+        valorAtualCentavos: 432_00,
+      }),
+    };
+    alvoNovo.rendimento.pontoFim.rendimentoCentavos = 32_00; // acumulado real
+    alvoNovo.rendimento.pontoFim.rendimentoPct = 8;
+
+    dadosRendimentoMock.mockResolvedValue({
+      ok: true,
+      data: { ...DADOS_BASE, porTag: [{ tag: "A-AÇÕES", rendimento: periodo(50_00, 5) }], porAlvo: [alvoNovo] },
+    });
+    render(<RendimentoPage />);
+    await screen.findByText("Rendimento por tag e por alvo");
+
+    const linha = screen.getByText("Alvo Novo").closest("tr")!;
+    expect(within(linha).getByText("R$ 432,00")).toBeTruthy(); // valor atual
+    expect(within(linha).getByText("R$ 400,00")).toBeTruthy(); // valor investido
+    expect(within(linha).getByText("R$ 32,00")).toBeTruthy(); // rendimento total
+    expect(within(linha).getAllByText("sem histórico")).toHaveLength(1); // só o período
+    expect(within(linha).queryByText("R$ 0,00")).toBeNull();
+  });
 });
 
 describe("RendimentoPage — 'Reserva de emergência' não tem mais o toggle 'Ver ativos' (substituído pela tabela sempre visível)", () => {
