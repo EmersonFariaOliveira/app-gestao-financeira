@@ -175,6 +175,20 @@ async function renderPagina() {
   await screen.findByText("Rendimento por tag e por alvo");
 }
 
+/**
+ * As abas usam `keepMounted`: painéis inativos continuam no DOM, mas ficam
+ * `hidden` (fora da árvore de acessibilidade — `getByRole` não os enxerga).
+ * Clicar a aba antes de consultar por papel é o comportamento real do usuário.
+ */
+const ABA_CARTEIRA_ALVO = "Carteira alvo";
+const ABA_OUTROS = "Reserva, fora e pendentes";
+function abrirAba(nome: string) {
+  const aba = screen.getByRole("tab", { name: nome });
+  fireEvent.mouseDown(aba);
+  fireEvent.click(aba);
+  expect(aba.getAttribute("aria-selected")).toBe("true");
+}
+
 describe("RendimentoPage — seção 'por tag e por alvo'", () => {
   it("por padrão carrega tudo expandido: os alvos de cada tag já estão visíveis sem clicar em nada", async () => {
     await renderPagina();
@@ -185,6 +199,7 @@ describe("RendimentoPage — seção 'por tag e por alvo'", () => {
 
   it("clicar na linha de uma tag recolhe só aquela tag (aria-expanded muda, alvo some) — as outras continuam expandidas", async () => {
     await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
 
     const botaoTagAcoes = screen.getByRole("button", { name: /A-AÇÕES/i });
     expect(botaoTagAcoes.getAttribute("aria-expanded")).toBe("true");
@@ -204,6 +219,7 @@ describe("RendimentoPage — seção 'por tag e por alvo'", () => {
 
   it("'Recolher tudo' recolhe todos os grupos (tags + 'Sem tag') e vira 'Expandir tudo'; clicar de novo expande tudo", async () => {
     await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
 
     const botaoRecolherTudo = screen.getByRole("button", { name: "Recolher tudo" });
     fireEvent.click(botaoRecolherTudo);
@@ -238,6 +254,7 @@ describe("RendimentoPage — 'Ativos fora da carteira alvo' e 'Pendentes de vín
 
   it("ordem inicial de 'Ativos fora da carteira alvo' é por rendimento em R$ decrescente (maior ganho primeiro)", async () => {
     await renderPagina();
+    abrirAba(ABA_OUTROS);
 
     const tabela = screen.getByText("FORA-MAIOR").closest("table")!;
     const linhas = within(tabela).getAllByRole("row").slice(1); // pula o cabeçalho
@@ -247,6 +264,7 @@ describe("RendimentoPage — 'Ativos fora da carteira alvo' e 'Pendentes de vín
 
   it("clicar no cabeçalho 'Rendimento no período' inverte a ordem (ascendente: menor ganho primeiro)", async () => {
     await renderPagina();
+    abrirAba(ABA_OUTROS);
 
     const tabela = screen.getByText("FORA-MAIOR").closest("table")!;
     const cabecalho = within(tabela).getByText("Rendimento no período");
@@ -291,6 +309,7 @@ describe("RendimentoPage — ordenação da tabela de tags reordena os alvos ani
     });
     render(<RendimentoPage />);
     await screen.findByText("Rendimento por tag e por alvo");
+    abrirAba(ABA_CARTEIRA_ALVO);
   }
 
   function tabelaDeTags(): HTMLElement {
@@ -407,73 +426,96 @@ describe("RendimentoPage — BarraResumoBucket de cada seção usa o campo agreg
   });
 });
 
-describe("RendimentoPage — CardConsolidado (topo da página)", () => {
-  // Rendimento acumulado (pontoFim.rendimentoCentavos) DIFERENTE do
-  // rendimento do período selecionado (delta pontoInicio -> pontoFim) —
-  // mesmo cenário real das outras seções: o patrimônio total já tinha ganho
-  // acumulado antes do início do período, então os dois números da
-  // `BarraResumoBucket` ("Rendimento total" e "No período selecionado") não
-  // podem coincidir por acaso no teste.
-  const CONSOLIDADO_TOTAL_DIFERENTE = periodo(20_00, 2);
-  CONSOLIDADO_TOTAL_DIFERENTE.pontoFim.rendimentoCentavos = 999_00;
-  CONSOLIDADO_TOTAL_DIFERENTE.pontoFim.rendimentoPct = 99;
+describe("RendimentoPage — KPIs da 'Visão geral' (substituem o card 'Rendimento do patrimônio total')", () => {
+  // Rendimento acumulado (pontoFim) DIFERENTE do rendimento do período —
+  // os dois KPIs não podem coincidir por acaso.
+  function consolidadoDistinto(): RendimentoPeriodo {
+    const c = periodoComValores({
+      rendimentoCentavos: 20_00,
+      rendimentoPct: 2,
+      valorInvestidoCentavos: 1_000_00,
+      valorAtualCentavos: 12_345_67,
+    });
+    c.pontoFim.rendimentoCentavos = 999_00;
+    c.pontoFim.rendimentoPct = 99;
+    return c;
+  }
 
-  it("com período anterior disponível: usa a mesma BarraResumoBucket dos outros buckets, com 'Rendimento total' (pontoFim) diferente de 'No período selecionado'", async () => {
+  function kpi(titulo: string): HTMLElement {
+    const el = Array.from(document.querySelectorAll('[data-slot="kpi"]')).find((k) =>
+      (k.textContent ?? "").toUpperCase().startsWith(titulo.toUpperCase()),
+    );
+    if (!el) throw new Error(`KPI "${titulo}" não encontrado`);
+    return el as HTMLElement;
+  }
+
+  async function renderComConsolidado(extra: Record<string, unknown> = {}) {
     dadosRendimentoMock.mockResolvedValue({
       ok: true,
-      data: {
-        ...DADOS_BASE,
-        consolidado: CONSOLIDADO_TOTAL_DIFERENTE,
-        semPeriodoAnteriorParaComparacao: false,
-      },
+      data: { ...DADOS_BASE, consolidado: consolidadoDistinto(), ...extra },
     });
     await renderPagina();
+  }
 
-    const barra = barraResumoDaSecao("Rendimento do patrimônio total");
-    expect(within(barra).getByText("Rendimento total")).toBeTruthy();
-    expect(within(barra).getByText("No período selecionado")).toBeTruthy();
-    // "Rendimento total" (acumulado, pontoFim.rendimentoCentavos = 999_00).
-    expect(within(barra).getByText("R$ 999,00")).toBeTruthy();
-    // "No período selecionado" (consolidado.rendimentoCentavos = 20_00) — diferente do total.
-    expect(within(barra).getByText("R$ 20,00")).toBeTruthy();
+  it("mostra os 4 KPIs com patrimônio atual, valor investido, rendimento acumulado (pontoFim) e rendimento no período — valores distintos", async () => {
+    await renderComConsolidado();
 
-    // O card consolidado não tem mais nada no CardAction — mesmo padrão dos outros 4 buckets.
-    const card = screen.getByText("Rendimento do patrimônio total").closest('[data-slot="card"]') as HTMLElement;
-    expect(card.querySelector('[data-slot="card-action"]')).toBeNull();
+    expect(within(kpi("Patrimônio atual")).getByText("R$ 12.345,67")).toBeTruthy();
+    expect(within(kpi("Valor investido")).getByText("R$ 1.000,00")).toBeTruthy();
+    const acumulado = kpi("Rendimento acumulado");
+    expect(within(acumulado).getByText("R$ 999,00")).toBeTruthy();
+    expect(within(acumulado).getByText(/99,00%/)).toBeTruthy();
+    const noPeriodo = kpi("Rendimento no período");
+    expect(within(noPeriodo).getByText("R$ 20,00")).toBeTruthy();
+    expect(within(noPeriodo).getByText(/2,00%/)).toBeTruthy();
   });
 
-  it("sem período anterior para comparação: os dois números da BarraResumoBucket coincidem e a nota explicativa aparece", async () => {
-    const CONSOLIDADO_UNICA_SESSAO = periodo(20_00, 2);
-    dadosRendimentoMock.mockResolvedValue({
-      ok: true,
-      data: {
-        ...DADOS_BASE,
-        consolidado: CONSOLIDADO_UNICA_SESSAO,
-        semPeriodoAnteriorParaComparacao: true,
-      },
+  it("valorInvestidoCentavos null no consolidado: KPI 'Valor investido' mostra 'sem histórico' (nunca R$ 0,00)", async () => {
+    const c = consolidadoDistinto();
+    c.pontoFim.valorInvestidoCentavos = null;
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: { ...DADOS_BASE, consolidado: c } });
+    await renderPagina();
+
+    const k = kpi("Valor investido");
+    expect(within(k).getByText("sem histórico")).toBeTruthy();
+    expect(within(k).queryByText("R$ 0,00")).toBeNull();
+  });
+
+  it("rendimento null (acumulado e período): ambos os KPIs mostram 'sem histórico', nunca 0", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: { ...DADOS_BASE, consolidado: periodo(null, null) } });
+    await renderPagina();
+
+    for (const titulo of ["Rendimento acumulado", "Rendimento no período"]) {
+      expect(within(kpi(titulo)).getByText("sem histórico")).toBeTruthy();
+      expect(within(kpi(titulo)).queryByText("R$ 0,00")).toBeNull();
+    }
+  });
+
+  it("subtítulos usam o mês curto das sessões resolvidas (jul/26 → set/26) quando periodosDisponiveis as contém", async () => {
+    await renderComConsolidado({
+      periodosDisponiveis: [
+        { sessaoImportId: "sessao-inicio", mesReferencia: "2026-07" },
+        { sessaoImportId: "sessao-fim", mesReferencia: "2026-09" },
+      ],
     });
-    await renderPagina();
 
-    const barra = barraResumoDaSecao("Rendimento do patrimônio total");
-    expect(within(barra).getByText("Rendimento total")).toBeTruthy();
-    expect(within(barra).getByText("No período selecionado")).toBeTruthy();
-    // Os dois grupos mostram o MESMO valor (única sessão disponível).
-    expect(within(barra).getAllByText("R$ 20,00").length).toBe(2);
-
-    expect(
-      screen.getByText(
-        /ainda não há período anterior para comparação — os dois números acima\s*coincidem/,
-      ),
-    ).toBeTruthy();
+    expect(within(kpi("Patrimônio atual")).getByText("em set/26")).toBeTruthy();
+    expect(within(kpi("Rendimento acumulado")).getByText("até set/26")).toBeTruthy();
+    expect(within(kpi("Rendimento no período")).getByText("jul/26 → set/26")).toBeTruthy();
   });
 
-  it("mostra os novos textos: título e descrição explicando os dois números do resumo", async () => {
-    await renderPagina();
+  it("semPeriodoAnteriorParaComparacao: true mostra a nota explicativa; false não a mostra", async () => {
+    await renderComConsolidado({ semPeriodoAnteriorParaComparacao: true });
+    expect(screen.getByText(/ainda não há período anterior para comparação/)).toBeTruthy();
+    cleanup();
 
-    expect(screen.getByText("Rendimento do patrimônio total")).toBeTruthy();
-    expect(
-      screen.getByText(/o resumo abaixo mostra o rendimento total acumulado/),
-    ).toBeTruthy();
+    await renderComConsolidado({ semPeriodoAnteriorParaComparacao: false });
+    expect(screen.queryByText(/ainda não há período anterior para comparação/)).toBeNull();
+  });
+
+  it("o antigo card 'Rendimento do patrimônio total' não existe mais", async () => {
+    await renderPagina();
+    expect(screen.queryByText("Rendimento do patrimônio total")).toBeNull();
   });
 });
 
@@ -603,6 +645,7 @@ describe("RendimentoPage — coluna 'Rendimento total' (pontoFim.rendimentoCenta
     render(<RendimentoPage />);
     await screen.findByText("Rendimento por tag e por alvo");
 
+    abrirAba(ABA_CARTEIRA_ALVO);
     const linhaTag = screen.getByRole("button", { name: /A-AÇÕES/i }).closest("tr")!;
     expect(within(linhaTag).getByText("R$ 777,00")).toBeTruthy();
     expect(within(linhaTag).getByText("R$ 30,00")).toBeTruthy();
@@ -664,8 +707,8 @@ describe("RendimentoPage — BarraResumoBucket: colapso da mensagem 'sem histór
     const barra = barraResumoDaSecao("Pendentes de vínculo");
     expect(within(barra).getAllByText("sem histórico suficiente")).toHaveLength(1);
     // Os rótulos individuais de cada grupo não aparecem — a mensagem colapsada os substitui.
-    expect(within(barra).queryByText("Rendimento total")).toBeNull();
-    expect(within(barra).queryByText("No período selecionado")).toBeNull();
+    expect(within(barra).queryByText(/rendimento total/i)).toBeNull();
+    expect(within(barra).queryByText(/no período selecionado/i)).toBeNull();
   });
 
   it("apenas um dos dois é null (periodoCentavos null, totalCentavos preenchido): cada grupo mantém comportamento individual — sem a mensagem colapsada, só o grupo 'No período selecionado' mostra 'sem histórico'", async () => {
@@ -680,10 +723,10 @@ describe("RendimentoPage — BarraResumoBucket: colapso da mensagem 'sem histór
 
     const barra = barraResumoDaSecao("Pendentes de vínculo");
     // Grupo "Rendimento total" (pontoFim) preenchido normalmente.
-    expect(within(barra).getByText("Rendimento total")).toBeTruthy();
+    expect(within(barra).getByText(/ — rendimento total$/)).toBeTruthy();
     expect(within(barra).getByText("R$ 50,00")).toBeTruthy();
     // Grupo "No período selecionado" individualmente mostra sua própria nota — sem duplicar/colapsar a barra inteira.
-    expect(within(barra).getByText("No período selecionado")).toBeTruthy();
+    expect(within(barra).getByText(/ — no período selecionado$/)).toBeTruthy();
     expect(within(barra).getByText("sem histórico")).toBeTruthy();
     expect(within(barra).queryByText("sem histórico suficiente")).toBeNull();
   });
@@ -693,8 +736,8 @@ describe("RendimentoPage — BarraResumoBucket: colapso da mensagem 'sem histór
 
     const barra = barraResumoDaSecao("Pendentes de vínculo");
     expect(within(barra).queryByText("sem histórico suficiente")).toBeNull();
-    expect(within(barra).getByText("Rendimento total")).toBeTruthy();
-    expect(within(barra).getByText("No período selecionado")).toBeTruthy();
+    expect(within(barra).getByText(/ — rendimento total$/)).toBeTruthy();
+    expect(within(barra).getByText(/ — no período selecionado$/)).toBeTruthy();
     // DADOS_BASE.pendentesTotal = periodo(-5_00, -1) — mesmo valor usado nos dois grupos (pontoFim == período).
     expect(within(barra).getAllByText("-R$ 5,00").length).toBeGreaterThan(0);
   });
@@ -748,6 +791,7 @@ describe("RendimentoPage — coluna 'Rendimento total': percentual (pontoFim.ren
     render(<RendimentoPage />);
     await screen.findByText("Rendimento por tag e por alvo");
 
+    abrirAba(ABA_CARTEIRA_ALVO);
     const linhaTag = screen.getByRole("button", { name: /A-AÇÕES/i }).closest("tr")!;
     expect(within(linhaTag).getByText("R$ 999,00")).toBeTruthy();
     expect(within(linhaTag).getByText("45,00%")).toBeTruthy();
@@ -784,38 +828,32 @@ describe("RendimentoPage — coluna 'Rendimento total': percentual (pontoFim.ren
   });
 });
 
-describe("RendimentoPage — rótulos de resumo (label acima do valor R$+%): mesma BarraResumoBucket no consolidado (topo) e nos 4 buckets", () => {
+describe("RendimentoPage — rótulos de resumo (label acima do valor R$+%): mesma BarraResumoBucket nos 4 buckets", () => {
   // DADOS_BASE já traz `semPeriodoAnteriorParaComparacao: false`. Todos os 5
   // cards de resumo da tela (consolidado + os 4 buckets) usam a MESMA
   // `BarraResumoBucket` dentro do `CardContent` — nenhum tem nada no
   // `CardAction`.
-  it("nenhum dos 5 cards de resumo (consolidado + os 4 buckets) tem nada no CardAction — os selos vivem todos na BarraResumoBucket", async () => {
+  it("nenhum dos 3 cards de bucket com tabela tem nada no CardAction — os selos vivem todos na BarraResumoBucket", async () => {
     await renderPagina();
 
-    for (const titulo of [
-      "Rendimento do patrimônio total",
-      "Reserva de emergência",
-      "Ativos fora da carteira alvo",
-      "Pendentes de vínculo",
-    ]) {
+    for (const titulo of ["Reserva de emergência", "Ativos fora da carteira alvo", "Pendentes de vínculo"]) {
       const card = screen.getByText(titulo).closest('[data-slot="card"]') as HTMLElement;
       expect(card.querySelector('[data-slot="card-action"]')).toBeNull();
     }
   });
 
-  it("a BarraResumoBucket do consolidado (topo) e dos 4 buckets de período mostra os dois rótulos 'Rendimento total' e 'No período selecionado'", async () => {
+  it("a BarraResumoBucket dos 4 buckets mostra os dois rótulos 'Rendimento total' e 'No período selecionado'", async () => {
     await renderPagina();
 
     for (const titulo of [
-      "Rendimento do patrimônio total",
       "Reserva de emergência",
       "Rendimento por tag e por alvo",
       "Ativos fora da carteira alvo",
       "Pendentes de vínculo",
     ]) {
       const barra = barraResumoDaSecao(titulo);
-      expect(within(barra).getByText("Rendimento total")).toBeTruthy();
-      expect(within(barra).getByText("No período selecionado")).toBeTruthy();
+      expect(within(barra).getByText(/ — rendimento total$/)).toBeTruthy();
+      expect(within(barra).getByText(/ — no período selecionado$/)).toBeTruthy();
     }
   });
 });
@@ -862,6 +900,7 @@ describe("RendimentoPage — larguras de coluna consistentes entre 'por tag e po
 
   it("a sub-linha de alvo (indentada, dentro de uma tag expandida) usa a MESMA className de largura da primeira coluna que a linha de tag e a coluna 'Ativo' das tabelas reutilizadas", async () => {
     await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
 
     const tabelaTags = screen.getByText("Tag / alvo").closest("table")!;
     const linhaTag = within(tabelaTags).getByRole("button", { name: /A-AÇÕES/i }).closest("td")!;
@@ -871,13 +910,413 @@ describe("RendimentoPage — larguras de coluna consistentes entre 'por tag e po
     const tabelaPendentes = screen.getByText("PEND-1").closest("table")!;
     const colunaAtivo = within(tabelaPendentes).getByText("Ativo").closest("th")!;
 
-    // Todas as três compartilham a mesma classe base de largura (`w-64
-    // min-w-64`, `COL_ROTULO`) — cada uma pode ter classes extras próprias
-    // (padding, indentação, etc.), então checamos que a largura fixa está
-    // presente nas três, não que as classNames inteiras são idênticas.
+    // Todas as três compartilham a mesma classe base de largura
+    // (`COL_ROTULO` = "w-64 min-w-48"; o mínimo menor para telas estreitas é
+    // mudança intencional do redesenho). Cada uma pode ter classes extras
+    // próprias (padding, indentação), então checamos as de largura.
     for (const celula of [linhaTag, linhaAlvo, colunaAtivo]) {
       expect(celula.className).toContain("w-64");
-      expect(celula.className).toContain("min-w-64");
+      expect(celula.className).toContain("min-w-48");
     }
+  });
+});
+
+const SESSOES = [
+  { sessaoImportId: "s1", mesReferencia: "2026-05" },
+  { sessaoImportId: "s2", mesReferencia: "2026-06" },
+  { sessaoImportId: "s3", mesReferencia: "2026-07" },
+];
+
+function dadosComSessoes(extra: Record<string, unknown> = {}) {
+  return {
+    ...DADOS_BASE,
+    periodo: { tipo: "3M" as const, sessaoInicioId: "s1", sessaoFimId: "s3" },
+    periodosDisponiveis: SESSOES,
+    serie: [{}, {}, {}],
+    ...extra,
+  };
+}
+
+describe("RendimentoPage — barra de período: intervalo resolvido", () => {
+  it("mostra 'mai/26 → jul/26 · 3 sessões' a partir de periodo + periodosDisponiveis + serie", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: dadosComSessoes() });
+    await renderPagina();
+
+    const seletor = document.querySelector('[data-slot="seletor-periodo"]') as HTMLElement;
+    expect(seletor.textContent).toContain("mai/26 → jul/26 · 3 sessões");
+  });
+
+  it("início e fim na mesma sessão: mostra só o mês (sem seta) e '1 sessão'", async () => {
+    dadosRendimentoMock.mockResolvedValue({
+      ok: true,
+      data: dadosComSessoes({
+        periodo: { tipo: "1M", sessaoInicioId: "s3", sessaoFimId: "s3" },
+        serie: [{}],
+      }),
+    });
+    await renderPagina();
+
+    const seletor = document.querySelector('[data-slot="seletor-periodo"]') as HTMLElement;
+    expect(seletor.textContent).toContain("jul/26 · 1 sessão");
+    expect(seletor.textContent).not.toContain("→");
+    expect(seletor.textContent).not.toContain("1 sessões");
+  });
+
+  it("sessaoInicioId/sessaoFimId null: 'sem sessões no intervalo'", async () => {
+    dadosRendimentoMock.mockResolvedValue({
+      ok: true,
+      data: dadosComSessoes({ periodo: { tipo: "3M", sessaoInicioId: null, sessaoFimId: null } }),
+    });
+    await renderPagina();
+
+    expect(screen.getByText("sem sessões no intervalo")).toBeTruthy();
+  });
+
+  it("clicar num preset chama dadosRendimento com o tipo e marca o botão como pressionado", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: dadosComSessoes() });
+    await renderPagina();
+
+    expect(screen.getByRole("button", { name: "3 meses" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "6 meses" }));
+
+    await vi.waitFor(() => expect(dadosRendimentoMock).toHaveBeenLastCalledWith({ tipo: "6M" }));
+    expect(screen.getByRole("button", { name: "6 meses" }).getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+describe("RendimentoPage — período Personalizado", () => {
+  async function abrirPersonalizado() {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: dadosComSessoes() });
+    await renderPagina();
+    fireEvent.click(screen.getByRole("button", { name: "Personalizado" }));
+  }
+
+  it("Aplicar fica desabilitado até escolher início E fim; só então dispara CUSTOMIZADO", async () => {
+    await abrirPersonalizado();
+    const aplicar = screen.getByRole("button", { name: "Aplicar" }) as HTMLButtonElement;
+    expect(aplicar.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Sessão de início"), { target: { value: "s1" } });
+    expect(aplicar.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Sessão de fim"), { target: { value: "s2" } });
+    expect(aplicar.disabled).toBe(false);
+
+    fireEvent.click(aplicar);
+    await vi.waitFor(() =>
+      expect(dadosRendimentoMock).toHaveBeenLastCalledWith({
+        tipo: "CUSTOMIZADO",
+        sessaoInicioId: "s1",
+        sessaoFimId: "s2",
+      }),
+    );
+  });
+
+  it("só escolher início/fim não dispara nenhuma busca (nunca envia CUSTOMIZADO incompleto)", async () => {
+    await abrirPersonalizado();
+    const chamadasAntes = dadosRendimentoMock.mock.calls.length;
+    fireEvent.change(screen.getByLabelText("Sessão de início"), { target: { value: "s1" } });
+    expect(dadosRendimentoMock.mock.calls.length).toBe(chamadasAntes);
+  });
+
+  it("opções de fim só incluem sessões >= início escolhido", async () => {
+    await abrirPersonalizado();
+    fireEvent.change(screen.getByLabelText("Sessão de início"), { target: { value: "s2" } });
+
+    const fim = screen.getByLabelText("Sessão de fim");
+    const rotulos = Array.from(fim.querySelectorAll("option")).map((o) => o.textContent);
+    expect(rotulos).toEqual(["Selecione…", "jun/26", "jul/26"]);
+  });
+
+  it("trocar o início para depois do fim já escolhido descarta o fim e desabilita Aplicar", async () => {
+    await abrirPersonalizado();
+    fireEvent.change(screen.getByLabelText("Sessão de início"), { target: { value: "s1" } });
+    fireEvent.change(screen.getByLabelText("Sessão de fim"), { target: { value: "s2" } });
+    fireEvent.change(screen.getByLabelText("Sessão de início"), { target: { value: "s3" } });
+
+    expect((screen.getByLabelText("Sessão de fim") as HTMLSelectElement).value).toBe("");
+    expect((screen.getByRole("button", { name: "Aplicar" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("RendimentoPage — aba 'Reserva, fora e pendentes'", () => {
+  it("pendentes vazio colapsa em linha única (sem tabela, sem barra de resumo) com a mensagem de vazio", async () => {
+    dadosRendimentoMock.mockResolvedValue({
+      ok: true,
+      data: { ...DADOS_BASE, pendentes: [], pendentesTotal: periodo(null, null) },
+    });
+    await renderPagina();
+    abrirAba(ABA_OUTROS);
+
+    const msg = screen.getByText("Nenhum ativo pendente de vínculo.");
+    const card = msg.closest('[data-slot="card"]') as HTMLElement;
+    expect(card.querySelector("table")).toBeNull();
+    expect(card.querySelector('[data-slot="barra-resumo-bucket"]')).toBeNull();
+    expect(within(card).getByText("Pendentes de vínculo")).toBeTruthy();
+  });
+
+  it("fora da carteira vazio: idem, linha única com a mensagem de vazio", async () => {
+    dadosRendimentoMock.mockResolvedValue({
+      ok: true,
+      data: { ...DADOS_BASE, foraDaCarteira: [], foraDaCarteiraTotal: periodo(null, null) },
+    });
+    await renderPagina();
+    abrirAba(ABA_OUTROS);
+
+    const card = screen.getByText("Nenhum ativo fora da carteira alvo.").closest('[data-slot="card"]') as HTMLElement;
+    expect(card.querySelector("table")).toBeNull();
+  });
+
+  it("os painéis ficam montados (keepMounted) mas só o ativo entra na árvore de acessibilidade", async () => {
+    await renderPagina();
+
+    expect(screen.getByRole("tab", { name: "Visão geral" }).getAttribute("aria-selected")).toBe("true");
+    // Painel inativo continua no DOM (achável por texto) mas fora do role-tree.
+    expect(screen.getByText("PEND-1")).toBeTruthy();
+    expect(screen.queryAllByRole("table")).toHaveLength(0);
+    abrirAba(ABA_OUTROS);
+    expect(screen.getAllByRole("table").length).toBeGreaterThan(0);
+  });
+
+  it("estado do accordion sobrevive à troca de aba", async () => {
+    await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
+    fireEvent.click(screen.getByRole("button", { name: /A-AÇÕES/i }));
+
+    abrirAba(ABA_OUTROS);
+    abrirAba(ABA_CARTEIRA_ALVO);
+    expect(screen.getByRole("button", { name: /A-AÇÕES/i }).getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
+describe("RendimentoPage — carregamento ao trocar de período", () => {
+  it("mantém o conteúdo anterior com aria-busy=true e sem 'Carregando…' até a nova resposta chegar", async () => {
+    dadosRendimentoMock.mockResolvedValueOnce({ ok: true, data: dadosComSessoes() });
+    await renderPagina();
+
+    let resolver!: (v: unknown) => void;
+    dadosRendimentoMock.mockImplementationOnce(() => new Promise((r) => (resolver = r)));
+    fireEvent.click(screen.getByRole("button", { name: "6 meses" }));
+
+    const conteudo = screen.getByText("Rendimento por tag e por alvo").closest("[aria-busy]") as HTMLElement;
+    await vi.waitFor(() => expect(conteudo.getAttribute("aria-busy")).toBe("true"));
+    expect(screen.getByText("Rendimento por tag e por alvo")).toBeTruthy();
+    expect(screen.queryByText("Carregando rendimento…")).toBeNull();
+    expect(screen.getByText(/atualizando/)).toBeTruthy();
+
+    resolver({
+      ok: true,
+      data: dadosComSessoes({ periodo: { tipo: "6M", sessaoInicioId: "s2", sessaoFimId: "s3" }, serie: [{}, {}] }),
+    });
+    await vi.waitFor(() => expect(conteudo.getAttribute("aria-busy")).toBe("false"));
+    expect(screen.queryByText(/atualizando/)).toBeNull();
+    const seletor = document.querySelector('[data-slot="seletor-periodo"]') as HTMLElement;
+    expect(seletor.textContent).toContain("jun/26 → jul/26 · 2 sessões");
+  });
+
+  it("primeiro carregamento (sem dados) mostra 'Carregando rendimento…'", async () => {
+    dadosRendimentoMock.mockImplementation(() => new Promise(() => {}));
+    render(<RendimentoPage />);
+    expect(screen.getByText("Carregando rendimento…")).toBeTruthy();
+  });
+
+  it("erro do serviço mostra o card de erro com a mensagem", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: false, erro: "falha XYZ" });
+    render(<RendimentoPage />);
+    expect(await screen.findByText("Não foi possível carregar o rendimento")).toBeTruthy();
+    expect(screen.getByText("falha XYZ")).toBeTruthy();
+  });
+});
+
+describe("RendimentoPage — FR-010/FR-020 e ajuda acessível", () => {
+  it("nenhuma ocorrência de 'rentabilidade' no texto renderizado (nem em aria-label/title), com todos os tooltips de ajuda abertos", async () => {
+    dadosRendimentoMock.mockResolvedValue({
+      ok: true,
+      data: dadosComSessoes({ reservaEmergenciaItens: RESERVA_ITENS }),
+    });
+    await renderPagina();
+    for (const aba of [ABA_CARTEIRA_ALVO, ABA_OUTROS, "Visão geral"]) abrirAba(aba);
+    for (const b of screen.getAllByRole("button", { name: /^Ajuda sobre/ })) fireEvent.click(b);
+
+    expect(document.body.textContent?.toLowerCase()).not.toContain("rentabilidade");
+    const atributos = Array.from(document.querySelectorAll("[aria-label],[title]")).map(
+      (e) => `${e.getAttribute("aria-label") ?? ""} ${e.getAttribute("title") ?? ""}`,
+    );
+    expect(atributos.join(" ").toLowerCase()).not.toContain("rentabilidade");
+  });
+
+  it("valores null aparecem como 'sem histórico', nunca como R$ 0,00", async () => {
+    dadosRendimentoMock.mockResolvedValue({
+      ok: true,
+      data: {
+        ...DADOS_BASE,
+        consolidado: periodo(null, null),
+        porTag: [{ tag: "A-AÇÕES", rendimento: periodo(null, null) }],
+        porAlvo: [],
+        foraDaCarteira: [{ chaveExport: "NULO-1", rendimento: periodo(null, null) }],
+      },
+    });
+    await renderPagina();
+
+    expect(screen.getAllByText("sem histórico").length).toBeGreaterThan(0);
+    const linha = screen.getByText("NULO-1").closest("tr")!;
+    expect(within(linha).getAllByText("sem histórico").length).toBeGreaterThan(0);
+  });
+
+  it("Ajuda: botão com aria-label 'Ajuda sobre ...', aria-expanded alterna, tooltip aparece e Esc fecha", async () => {
+    await renderPagina();
+    const botao = screen.getByRole("button", { name: "Ajuda sobre Rendimento acumulado" });
+    expect(botao.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    fireEvent.click(botao);
+    expect(botao.getAttribute("aria-expanded")).toBe("true");
+    const tip = screen.getByRole("tooltip");
+    expect(botao.getAttribute("aria-describedby")).toBe(tip.id);
+
+    fireEvent.keyDown(botao, { key: "Escape" });
+    expect(botao.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("gráficos expõem role='img' com aria-label descritivo (Recharts não renderiza em jsdom)", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: dadosComSessoes() });
+    await renderPagina();
+
+    // hidden: painéis inativos (keepMounted) ficam fora da árvore de acessibilidade.
+    const labels = screen.getAllByRole("img", { hidden: true }).map((e) => e.getAttribute("aria-label") ?? "");
+    expect(labels.some((l) => /cada grupo/i.test(l))).toBe(true);
+    expect(labels.some((l) => /cada alvo/i.test(l))).toBe(true);
+  });
+});
+
+describe("RendimentoPage — ranking por alvo: 'Ver todos'", () => {
+  function alvos(n: number): RendimentoPorAlvo[] {
+    return Array.from({ length: n }, (_, i) => ({
+      alvoId: `r${i}`,
+      nomeAlvo: `R${i}`,
+      tag: "A-AÇÕES",
+      rendimento: periodo((i - 5) * 1_00, i - 5),
+    }));
+  }
+
+  it("com mais de 10 alvos: legenda dos extremos e botão 'Ver todos (N)' que alterna para 'Ver só extremos'", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: { ...DADOS_BASE, porAlvo: alvos(12) } });
+    await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
+
+    expect(screen.getByText(/5 maiores ganhos e 5 piores/)).toBeTruthy();
+    const ver = screen.getByRole("button", { name: "Ver todos (12)" });
+    expect(ver.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(ver);
+    expect(screen.getByRole("button", { name: "Ver só extremos" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByText(/5 maiores ganhos e 5 piores/)).toBeNull();
+  });
+
+  it("com até 10 alvos: não há botão 'Ver todos'", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: { ...DADOS_BASE, porAlvo: alvos(10) } });
+    await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
+
+    expect(screen.queryByRole("button", { name: /Ver todos/ })).toBeNull();
+  });
+});
+
+describe("RendimentoPage — ranking por alvo: rodapé de alvos sem histórico omitidos", () => {
+  function alvosComNulos(validos: number, nulos: number): RendimentoPorAlvo[] {
+    return [
+      ...Array.from({ length: validos }, (_, i) => ({
+        alvoId: `v${i}`,
+        nomeAlvo: `V${i}`,
+        tag: "A-AÇÕES",
+        rendimento: periodo((i + 1) * 1_00, 1),
+      })),
+      ...Array.from({ length: nulos }, (_, i) => ({
+        alvoId: `n${i}`,
+        nomeAlvo: `N${i}`,
+        tag: "A-AÇÕES",
+        rendimento: periodo(null, null),
+      })),
+    ];
+  }
+
+  it("1 alvo sem histórico: rodapé no singular; some em 'Ver todos'", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: { ...DADOS_BASE, porAlvo: alvosComNulos(11, 1) } });
+    await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
+
+    expect(screen.getByText(/1 alvo sem histórico no período\s+\(não exibido\)\./)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Ver todos (12)" }));
+    expect(screen.queryByText(/sem histórico no período/)).toBeNull();
+  });
+
+  it("vários alvos sem histórico: rodapé no plural", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: { ...DADOS_BASE, porAlvo: alvosComNulos(11, 3) } });
+    await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
+
+    expect(screen.getByText(/3 alvos sem histórico no período\s+\(não exibidos\)\./)).toBeTruthy();
+  });
+
+  it("sem alvos nulos: nenhum rodapé", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: { ...DADOS_BASE, porAlvo: alvosComNulos(12, 0) } });
+    await renderPagina();
+    abrirAba(ABA_CARTEIRA_ALVO);
+
+    expect(screen.queryByText(/sem histórico no período/)).toBeNull();
+  });
+});
+
+describe("RendimentoPage — painel Personalizado colapsa após Aplicar", () => {
+  async function aplicarCustom() {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: dadosComSessoes() });
+    await renderPagina();
+    fireEvent.click(screen.getByRole("button", { name: "Personalizado" }));
+    fireEvent.change(screen.getByLabelText("Sessão de início"), { target: { value: "s1" } });
+    fireEvent.change(screen.getByLabelText("Sessão de fim"), { target: { value: "s2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Aplicar" }));
+    await vi.waitFor(() =>
+      expect(dadosRendimentoMock).toHaveBeenLastCalledWith({
+        tipo: "CUSTOMIZADO",
+        sessaoInicioId: "s1",
+        sessaoFimId: "s2",
+      }),
+    );
+  }
+
+  it("após Aplicar: painel some, Personalizado segue pressionado e o intervalo continua visível", async () => {
+    await aplicarCustom();
+
+    expect(screen.queryByLabelText("Sessão de início")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Aplicar" })).toBeNull();
+    const botao = screen.getByRole("button", { name: "Personalizado" });
+    expect(botao.getAttribute("aria-pressed")).toBe("true");
+    expect(botao.getAttribute("aria-expanded")).toBe("false");
+    const seletor = document.querySelector('[data-slot="seletor-periodo"]') as HTMLElement;
+    expect(seletor.textContent).toMatch(/\d+ sessões?/);
+  });
+
+  it("clicar em Personalizado reabre e fecha o painel", async () => {
+    await aplicarCustom();
+    const botao = screen.getByRole("button", { name: "Personalizado" });
+
+    fireEvent.click(botao);
+    expect(screen.getByLabelText("Sessão de início")).toBeTruthy();
+    expect(botao.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(botao);
+    expect(screen.queryByLabelText("Sessão de início")).toBeNull();
+    expect(botao.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("escolher um preset depois fecha o painel e solta o aria-pressed de Personalizado", async () => {
+    dadosRendimentoMock.mockResolvedValue({ ok: true, data: dadosComSessoes() });
+    await renderPagina();
+    fireEvent.click(screen.getByRole("button", { name: "Personalizado" }));
+    fireEvent.click(screen.getByRole("button", { name: "6 meses" }));
+
+    expect(screen.queryByLabelText("Sessão de início")).toBeNull();
+    expect(screen.getByRole("button", { name: "Personalizado" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "6 meses" }).getAttribute("aria-pressed")).toBe("true");
   });
 });
