@@ -17,7 +17,10 @@ import { useMemo, useState } from "react";
 export type SortDirection = "asc" | "desc";
 
 /** Um accessor por coluna ordenável: devolve o valor bruto usado na comparação (string, número, ou timestamp em ms para datas). */
-export type SortAccessors<T, K extends string> = Record<K, (row: T) => string | number>;
+export type SortAccessors<T, K extends string> = Record<
+  K,
+  (row: T) => string | number
+>;
 
 export interface UseSortableRowsResult<T, K extends string> {
   /** Linhas ordenadas (ou as originais, na ordem recebida, enquanto nenhuma coluna estiver ativa). */
@@ -30,6 +33,26 @@ export interface UseSortableRowsResult<T, K extends string> {
   sortDirectionFor: (key: K) => SortDirection | undefined;
 }
 
+/** Critério secundário de uma coluna: accessor + direção FIXA (não acompanha a inversão da coluna primária). */
+export interface SortTiebreaker<T> {
+  accessor: (row: T) => string | number;
+  direction: SortDirection;
+}
+
+/** Desempates opcionais por coluna, aplicados em ordem antes do desempate por índice original. */
+export type SortTiebreakers<T, K extends string> = Partial<
+  Record<K, SortTiebreaker<T>[]>
+>;
+
+/** Comparação única: número vs. número por subtração; demais por `localeCompare` pt-BR numérico. */
+function compararValores(a: string | number, b: string | number): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a).localeCompare(String(b), "pt-BR", {
+    numeric: true,
+    sensitivity: "base",
+  });
+}
+
 /**
  * Núcleo puro da ordenação — extraído de `useSortableRows` para ser
  * reutilizável fora de um componente React que já tem seu próprio estado de
@@ -38,31 +61,33 @@ export interface UseSortableRowsResult<T, K extends string> {
  * ativo na tabela pai em vez de manter um estado de ordenação próprio e
  * dessincronizado). `sortKey: null` devolve `rows` na ordem recebida, sem
  * cópia — mesmo comportamento "sem coluna ativa" do hook.
+ *
+ * `tiebreakers` (opcional) define critérios secundários por coluna, com
+ * direção própria e fixa; valem só quando a coluna é a ativa.
  */
 export function ordenarLinhas<T, K extends string>(
   rows: T[],
   accessors: SortAccessors<T, K>,
   sortKey: K | null,
   direction: SortDirection,
+  tiebreakers?: SortTiebreakers<T, K>,
 ): T[] {
   if (!sortKey) return rows;
   const accessor = accessors[sortKey];
+  const secundarios = tiebreakers?.[sortKey] ?? [];
   const decorado = rows.map((row, indiceOriginal) => ({
     row,
     valor: accessor(row),
     indiceOriginal,
   }));
   decorado.sort((a, b) => {
-    let cmp: number;
-    if (typeof a.valor === "number" && typeof b.valor === "number") {
-      cmp = a.valor - b.valor;
-    } else {
-      cmp = String(a.valor).localeCompare(String(b.valor), "pt-BR", {
-        numeric: true,
-        sensitivity: "base",
-      });
-    }
+    let cmp = compararValores(a.valor, b.valor);
     if (direction === "desc") cmp = -cmp;
+    for (const sec of secundarios) {
+      if (cmp !== 0) break;
+      const c = compararValores(sec.accessor(a.row), sec.accessor(b.row));
+      cmp = sec.direction === "desc" ? -c : c;
+    }
     // desempate por indiceOriginal sempre crescente (nunca invertido) para ordenação estável de verdade
     return cmp === 0 ? a.indiceOriginal - b.indiceOriginal : cmp;
   });
@@ -72,13 +97,14 @@ export function ordenarLinhas<T, K extends string>(
 export function useSortableRows<T, K extends string>(
   rows: T[],
   accessors: SortAccessors<T, K>,
+  tiebreakers?: SortTiebreakers<T, K>,
 ): UseSortableRowsResult<T, K> {
   const [sortKey, setSortKey] = useState<K | null>(null);
   const [direction, setDirection] = useState<SortDirection>("asc");
 
   const sortedRows = useMemo(() => {
-    return ordenarLinhas(rows, accessors, sortKey, direction);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `accessors` é recriado a cada render nos call sites; incluí-lo forçaria reordenação desnecessária a cada render sem mudar o resultado.
+    return ordenarLinhas(rows, accessors, sortKey, direction, tiebreakers);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `accessors`/`tiebreakers` são recriados a cada render nos call sites; incluí-lo forçaria reordenação desnecessária a cada render sem mudar o resultado.
   }, [rows, sortKey, direction]);
 
   function toggleSort(key: K) {

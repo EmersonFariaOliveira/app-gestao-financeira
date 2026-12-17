@@ -16,13 +16,27 @@
  * Formato de retorno padrão (contracts/server-actions.md):
  * `{ ok: true, data } | { ok: false, erro: string, detalhes?: unknown }`.
  */
+import { revalidatePath } from "next/cache";
+
 import { parseDecimalParaCentavos } from "@/core/money";
 import type { AjusteUsuario } from "@/core/motor";
 import {
   calcular as calcularService,
+  excluirSimulacao as excluirSimulacaoService,
+  gerarListaCompras as gerarListaComprasService,
+  listarSimulacoes as listarSimulacoesService,
+  obterSimulacao as obterSimulacaoService,
+  restaurarSimulacao as restaurarSimulacaoService,
+  salvarSimulacao as salvarSimulacaoService,
   prepararCalculadora as prepararCalculadoraService,
   registrarAporte as registrarAporteService,
   type CalcularOutput,
+  type GerarListaComprasOutput,
+  type LinhaAporte,
+  type SalvarSimulacaoInput,
+  type SimulacaoCompleta,
+  type SimulacaoResumo,
+  type SnapshotSimulacao,
   type PrepararCalculadoraOutput,
   type RegistrarAporteInput,
 } from "@/services/aporte-service";
@@ -128,13 +142,88 @@ export async function registrarAporte(
       erro: "Informe ao menos uma linha de execução antes de registrar.",
     };
   }
-  if (!Number.isInteger(input.valorTotalCentavos) || input.valorTotalCentavos <= 0) {
-    return { ok: false, erro: "Valor total do aporte inválido." };
+  if (!input.executado.every((l) => Number.isInteger(l.valor_centavos) && l.valor_centavos >= 0)) {
+    return { ok: false, erro: "Valor executado inválido." };
   }
 
   try {
     const data = await registrarAporteService(input);
+    // Registrar aporte afeta o checklist do painel (layout) e o troco/dividendos.
+    revalidatePath("/aporte");
+    revalidatePath("/", "layout");
     return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Feature 004 (US7): simulações salvas e lista de compras. Simulação NUNCA
+// registra aporte nem altera posições/dividendos/troco.
+// ---------------------------------------------------------------------------
+
+export async function salvarSimulacao(
+  input: SalvarSimulacaoInput,
+): Promise<ActionResult<{ id: string }>> {
+  try {
+    const data = await salvarSimulacaoService(input);
+    revalidatePath("/aporte");
+    revalidatePath("/", "layout");
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+export async function listarSimulacoes(): Promise<ActionResult<SimulacaoResumo[]>> {
+  try {
+    return { ok: true, data: await listarSimulacoesService() };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+export async function obterSimulacao(id: string): Promise<ActionResult<SimulacaoCompleta>> {
+  try {
+    const data = await obterSimulacaoService(id);
+    if (!data) return { ok: false, erro: "Simulação não encontrada." };
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+export async function excluirSimulacao(
+  id: string,
+): Promise<ActionResult<{ snapshot: SnapshotSimulacao }>> {
+  try {
+    const data = await excluirSimulacaoService(id);
+    revalidatePath("/aporte");
+    revalidatePath("/", "layout");
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+export async function restaurarSimulacao(
+  snapshot: SnapshotSimulacao,
+): Promise<ActionResult<{ id: string }>> {
+  try {
+    const data = await restaurarSimulacaoService(snapshot);
+    revalidatePath("/aporte");
+    revalidatePath("/", "layout");
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+export async function gerarListaCompras(
+  linhas: LinhaAporte[],
+): Promise<ActionResult<GerarListaComprasOutput>> {
+  try {
+    return { ok: true, data: await gerarListaComprasService(linhas) };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
   }

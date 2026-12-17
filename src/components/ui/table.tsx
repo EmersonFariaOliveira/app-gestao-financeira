@@ -85,6 +85,8 @@ interface SortableTableHeadProps extends React.ComponentProps<"th"> {
   sortDirection?: SortDirection
   /** Chamado ao clicar/ativar o cabeçalho — normalmente `() => toggleSort(chave)` de `useSortableRows`. */
   onSort?: () => void
+  /** Controle de ajuda (ex.: `<Ajuda>`) renderizado ao lado do botão de ordenação — nunca dentro dele (evita botão aninhado). */
+  ajuda?: React.ReactNode
 }
 
 /**
@@ -99,6 +101,7 @@ function SortableTableHead({
   children,
   sortDirection,
   onSort,
+  ajuda,
   ...props
 }: SortableTableHeadProps) {
   const Icone =
@@ -112,6 +115,7 @@ function SortableTableHead({
       }
       className={cn(
         "h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0",
+        ajuda != null && "relative",
         className
       )}
       {...props}
@@ -127,6 +131,7 @@ function SortableTableHead({
           aria-hidden
         />
       </button>
+      {ajuda}
     </th>
   )
 }

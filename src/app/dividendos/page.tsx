@@ -30,6 +30,7 @@ import {
   lancarDividendo,
   listarAtivosConhecidos,
   listarDividendos,
+  restaurarDividendo,
   type AtivoConhecido,
 } from "@/app/actions/dividendos";
 import { Button } from "@/components/ui/button";
@@ -40,6 +41,16 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -93,6 +104,9 @@ export default function DividendosPage() {
   const [ativos, setAtivos] = useState<AtivoConhecido[]>([]);
   const [lancamentos, setLancamentos] = useState<DividendoDto[]>([]);
   const [totalDisponivelCentavos, setTotalDisponivelCentavos] = useState(0);
+  // Total lançado (disponíveis + utilizados) conforme o filtro atual — calculado
+  // pelo service; a UI apenas exibe.
+  const [totalLancadoFiltroCentavos, setTotalLancadoFiltroCentavos] = useState(0);
 
   const [filtroMes, setFiltroMes] = useState(mesAtualYYYYMM());
   const [verTodos, setVerTodos] = useState(false);
@@ -107,6 +121,8 @@ export default function DividendosPage() {
   const [editandoId, setEditandoId] = useState<string | null>(null);
   const [edicao, setEdicao] = useState<EdicaoLinha>({ mesTexto: "", valorTexto: "" });
   const [processandoId, setProcessandoId] = useState<string | null>(null);
+  // Exclusão só acontece após confirmação explícita (US8).
+  const [confirmandoExclusao, setConfirmandoExclusao] = useState<DividendoDto | null>(null);
 
   // Hook chamado incondicionalmente (regra dos hooks), com fallback `[]`
   // antes de carregar. "Status" e "Ações" ficam de fora: status é um badge
@@ -138,6 +154,7 @@ export default function DividendosPage() {
     setAtivos(respAtivos.data);
     setLancamentos(respDividendos.data.lancamentos);
     setTotalDisponivelCentavos(respDividendos.data.totalDisponivelCentavos);
+    setTotalLancadoFiltroCentavos(respDividendos.data.totalLancadoFiltroCentavos);
     setNovoAtivo((atual) => atual || respAtivos.data[0]?.chaveExport || "");
     setFase("pronto");
   }, []);
@@ -231,6 +248,7 @@ export default function DividendosPage() {
   }
 
   async function excluir(l: DividendoDto) {
+    setConfirmandoExclusao(null);
     setProcessandoId(l.id);
     try {
       const resp = await excluirDividendo({ id: l.id });
@@ -238,11 +256,32 @@ export default function DividendosPage() {
         toast.error(resp.erro);
         return;
       }
-      toast.success(`Lançamento de "${l.chaveExport}" excluído.`);
+      const snapshot = resp.data.snapshot;
+      toast.success(`Lançamento de "${l.chaveExport}" excluído.`, {
+        duration: 8000,
+        action: {
+          label: "Desfazer",
+          onClick: () => {
+            void (async () => {
+              const r = await restaurarDividendo(snapshot);
+              if (!r.ok) {
+                toast.error(r.erro);
+                return;
+              }
+              toast.success("Exclusão desfeita.");
+              await carregar(verTodos ? null : filtroMes);
+            })();
+          },
+        },
+      });
       await carregar(verTodos ? null : filtroMes);
     } finally {
       setProcessandoId(null);
     }
+  }
+
+  function focarFormulario() {
+    document.getElementById("novo-valor")?.focus();
   }
 
   if (fase === "carregando") {
@@ -351,7 +390,8 @@ export default function DividendosPage() {
           <CardTitle>Lançamentos</CardTitle>
           <CardDescription>
             Lista filtrada por mês de referência — apenas exibição; não afeta o total
-            disponível acima.
+            disponível acima. O total lançado abaixo soma todos os lançamentos do filtro,
+            inclusive os já utilizados.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
@@ -374,12 +414,20 @@ export default function DividendosPage() {
             >
               {verTodos ? "Filtrar por mês" : "Ver todos os meses"}
             </Button>
+            <p className="ml-auto text-sm text-muted-foreground">
+              {verTodos ? "Total lançado (todos os meses)" : `Total lançado em ${filtroMes}`}:{" "}
+              <span className="text-base font-heading font-semibold text-foreground">
+                {formatCentavosParaReais(totalLancadoFiltroCentavos)}
+              </span>
+            </p>
           </div>
 
           {lancamentos.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Nenhum lançamento {verTodos ? "" : `em ${filtroMes} `}ainda.
-            </p>
+            <EmptyState
+              titulo={`Nenhum lançamento ${verTodos ? "" : `em ${filtroMes} `}ainda`}
+              descricao="Lance um dividendo recebido para incluí-lo como dinheiro novo no próximo aporte."
+              acao={{ rotulo: "Lançar dividendo", onClick: focarFormulario }}
+            />
           ) : (
             <Table>
               <TableHeader>
@@ -488,7 +536,7 @@ export default function DividendosPage() {
                               size="sm"
                               variant="destructive"
                               disabled={processando}
-                              onClick={() => void excluir(l)}
+                              onClick={() => setConfirmandoExclusao(l)}
                             >
                               {processando ? "Excluindo…" : "Excluir"}
                             </Button>
@@ -503,6 +551,33 @@ export default function DividendosPage() {
           )}
         </CardContent>
       </Card>
+
+      <Dialog
+        open={confirmandoExclusao !== null}
+        onOpenChange={(aberto) => {
+          if (!aberto) setConfirmandoExclusao(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Excluir lançamento de dividendo?</DialogTitle>
+            <DialogDescription>
+              {confirmandoExclusao
+                ? `O lançamento de "${confirmandoExclusao.chaveExport}" (${formatCentavosParaReais(confirmandoExclusao.valorCentavos)}, ${confirmandoExclusao.mesReferencia}) deixa de contar no total disponível e na oferta da calculadora. Você poderá desfazer por alguns segundos.`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" />}>Cancelar</DialogClose>
+            <Button
+              variant="destructive"
+              onClick={() => confirmandoExclusao && void excluir(confirmandoExclusao)}
+            >
+              Confirmar exclusão
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

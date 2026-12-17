@@ -32,7 +32,13 @@ model alvo {
   vigencia_fim        DateTime?
   ativo               Boolean   @default(true)
   criado_em           DateTime  @default(now())
+  /// Alvo da vigência anterior de que este foi clonado/editado (feature 004,
+  /// linhagem entre vigências). null = alvo novo ou legado. Preenchido por
+  /// novaVigencia/novaVigenciaEmLote.
+  origem_alvo_id      String?
 
+  origem                               alvo?           @relation("alvo_linhagem", fields: [origem_alvo_id], references: [id], onDelete: SetNull)
+  derivados                            alvo[]          @relation("alvo_linhagem")
   ativos_mapeados                      ativo_mapeado[]
   posicoes_manuais                     posicao_manual[]
   incrementos_valor_investido_pendente incremento_valor_investido_pendente[]
@@ -91,6 +97,7 @@ model sessao_import {
   /// Incrementos pendentes aplicados (consumidos) por esta sessão —
   /// sessao_aplicacao_id.
   incrementos_aplicados    incremento_valor_investido_pendente[]
+  simulacoes               simulacao_aporte[]
 
   @@index([mes_referencia, status])
 }
@@ -293,4 +300,41 @@ model incremento_valor_investido_pendente {
   posicao_manual   posicao_manual? @relation(fields: [posicao_manual_id], references: [id], onDelete: Restrict)
   aporte           aporte          @relation(fields: [aporte_id], references: [id], onDelete: Restrict)
   sessao_aplicacao sessao_import?  @relation(fields: [sessao_aplicacao_id], references: [id], onDelete: SetNull)
+}
+
+// ---------------------------------------------------------------------
+// Feature 004 — Status único, consistência e simulações
+// (specs/004-status-unico-consistencia/data-model.md)
+// ---------------------------------------------------------------------
+
+/// Metadados opcionais de uma vigência de alvos. `inicio` é igual ao
+/// vigencia_inicio de todos os alvos criados na mesma transação. Vigências
+/// anteriores à feature não têm registro (não desfazíveis).
+model vigencia_alvo {
+  id            String   @id @default(cuid())
+  inicio        DateTime @unique
+  nome          String?
+  descricao     String?
+  /// JSON {tipo: "CSV"|"MANUAL", id, alvoIdAnterior}[] — vínculos zerados
+  /// por remoção de alvo na abertura; usado pelo desfazer.
+  desvinculados String   @default("[]")
+  criado_em     DateTime @default(now())
+}
+
+/// Simulação de aporte nomeada e salva. Nunca lida pelo motor, dividendos,
+/// troco nem incrementos. Exclusão física permitida (não é auditoria).
+model simulacao_aporte {
+  id                   String   @id @default(cuid())
+  /// 1–80 caracteres após trim (validado na aplicação).
+  nome                 String
+  sessao_import_id     String
+  valor_total_centavos Int
+  /// JSON: {valorAporteCentavos, aporteMinimoCentavos, incluirDividendos,
+  /// dividendosCentavos, incluirTroco, trocoCentavos, ajustes}.
+  parametros           String
+  /// JSON: {linhas, porAlvo, porCategoria, trocoCentavos} — o que foi exibido.
+  resultado            String
+  criado_em            DateTime @default(now())
+
+  sessao_import sessao_import @relation(fields: [sessao_import_id], references: [id], onDelete: Restrict)
 }

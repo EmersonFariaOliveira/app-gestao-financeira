@@ -37,7 +37,7 @@ interface ResultadoMotor {
   patrimonioBaseCentavos: number          // consolidado SEM fora-da-carteira (regra 4)
   fila: ItemFila[]                        // regra 2: TODOS os alvos, ordenados por déficit desc
   divisao: LinhaDivisao[]                 // regras 3, 5, 6, 7
-  trocoCentavos: number                   // sobra de lote sem destino de renda fixa (regra 7)
+  trocoCentavos: number                   // sobra de lote sem destino elegível (regra 7)
   simulacaoDepois: AlocacaoSimulada[]     // "como fica se executar como sugerido"
 }
 
@@ -72,7 +72,7 @@ interface AlocacaoSimulada {
 4. **Fora da carteira (regra 4)**: entrada com `foraDaCarteira = true` não entra em `patrimonioBase`, não aparece na fila e nunca recebe valor.
 5. **Mínimo por transação (regra 5)**: fatia calculada `0 < fatia < aporteMinimoCentavos` não é criada; o valor volta para o topo da fila (reaplicado em cascata). Garantia: nenhuma `LinhaDivisao` com `0 < valor < mínimo`.
 6. **Veto humano (regra 6)**: linhas em `ajustesUsuario` são fixadas (inclusive 0); o restante (`valorAporte − Σ ajustes`) é redistribuído pelas regras 1–5 sobre os alvos não fixados. Soma final continua exata.
-7. **Arredondamento por lote (regra 7, v1)**: para alvos presentes em `cotacoes`, `cotas = floor(valor / precoCentavos)`, `valorAjustado = cotas × precoCentavos`; sobras somadas vão para o alvo de renda fixa da fila com maior déficit; se não houver alvo de renda fixa na divisão, sobram em `trocoCentavos` (registrado para o mês seguinte). Não se aplica a EXTERIOR nem renda fixa.
+7. **Arredondamento por lote (regra 7, v1)**: para alvos presentes em `cotacoes`, `cotas = floor(valor / precoCentavos)`, `valorAjustado = cotas × precoCentavos`; sobras somadas vão para o alvo de renda fixa da fila com maior déficit **que não tenha linha `AJUSTE_USUARIO` (nem zerada)**. Se esse destino já tem linha, a sobra é somada; se ainda não tem linha e a sobra é `< aporteMinimoCentavos`, a linha não é criada e a sobra vai para `trocoCentavos`; se não houver destino elegível, a sobra também vai para `trocoCentavos` (registrado para o mês seguinte). **Linhas `AJUSTE_USUARIO` nunca são arredondadas** (valor intacto, sem `cotas`/`precoCentavos`, sem sobra). Não se aplica a EXTERIOR nem renda fixa.
 8. **Banda (regra 8)**: NÃO afeta o motor — a fila usa sempre déficit bruto. A banda é aplicada na UI/dashboard (fora deste módulo); o motor apenas fornece os números.
 9. **Regra 9**: fora do escopo do motor por construção (ele não escreve nada em lugar nenhum).
 
@@ -81,7 +81,7 @@ interface AlocacaoSimulada {
 ## Invariantes verificados em todos os testes
 
 - `Σ divisao.valorCentavos + trocoCentavos = valorAporteCentavos` (exato, ao centavo — SC-005).
-- Nenhuma linha com `0 < valor < aporteMinimo`; nenhuma linha para alvo fora-da-carteira; nenhum valor negativo.
+- Nenhuma linha calculada com `0 < valor < aporteMinimo` (linhas `AJUSTE_USUARIO` são o valor digitado pelo usuário e ficam de fora); nenhuma linha para alvo fora-da-carteira; nenhum valor negativo.
 - Sem `cotacoes`, nenhuma linha tem `cotas`.
 - Chamada repetida com a mesma entrada ⇒ resultado idêntico (pureza).
 
@@ -103,3 +103,6 @@ interface AlocacaoSimulada {
 | EXTERIOR ignora lote (valor livre) | 7 |
 | Empate de déficit ⇒ ordenação determinística | 2 |
 | Arredondamento de centavos no transbordo fecha a soma | 3, invariante |
+| Ajuste do usuário em alvo B3 com cotação ⇒ valor intacto, sem cotas | 6, 7 |
+| Sobra de lote nunca vai para alvo de renda fixa com ajuste (nem zerado) | 7 |
+| Sobra de lote < mínimo sem linha de renda fixa ⇒ `trocoCentavos` | 7 |

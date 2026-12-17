@@ -1,166 +1,268 @@
 "use client";
 
 /**
- * src/components/rendimento/grafico-evolucao.tsx — gráfico interativo de
- * evolução do rendimento (tela 6.10, US3, `docs/app-gestao-aportes.md`
- * seção 6.10 / `specs/003-dashboard-analise-rendimento`).
+ * src/components/rendimento/grafico-evolucao.tsx — gráfico A da tela 6.10:
+ * "Evolução patrimonial" (valor atual × valor investido, eixo Y ajustado aos
+ * dados, rendimento como faixa entre as curvas e no tooltip) + barras
+ * "Rendimento acumulado por sessão" (`serie[].rendimentoCentavos`, dado
+ * pronto — sem delta calculado aqui).
  *
- * TRÊS séries temporais (`valorInvestidoCentavos`/`valorAtualCentavos`/
- * `rendimentoCentavos`), um ponto por sessão VIGENTE da `SerieRendimento` já
- * montada por `montarSerieRendimento` (`src/services/rendimento-service.ts`)
- * — este componente NUNCA recalcula nada, só formata/exibe. Ordem categórica
- * fixa: valor investido (`series1Blue`), valor atual (`series2Orange`),
- * rendimento (`series3Green`) — legenda obrigatória (3 séries simultâneas,
- * guia de design já usado por `sugerido-vs-executado-chart.tsx`).
- *
- * `valorInvestidoCentavos`/`rendimentoCentavos` podem ser `null` num ponto
- * específico (FR-010, "sem histórico suficiente" naquela sessão) — passado
- * como `null` direto para o `dataKey` do Recharts, que trata `null` como gap
- * na linha (comportamento nativo, não é tratado como erro nem como 0).
- *
- * Tooltip customizado (não o `formatter` genérico) porque precisa mostrar o
- * percentual de rendimento junto com os R$ — dado que só existe por ponto na
- * série (`rendimentoPct`), não é uma série própria do gráfico.
- *
- * FR-020 (inviolável): a série/label de rendimento nunca é chamada de
- * "rentabilidade" — sempre "rendimento" (variação em R$) e "ganho sobre
- * capital investido" para o percentual, mesmo vocabulário do resto da tela.
+ * Um ponto por sessão VIGENTE já montado por `montarSerieRendimento`; `null`
+ * em investido/rendimento (FR-010) vira gap (`connectNulls={false}`) / barra
+ * ausente, nunca 0. FR-020: sempre "rendimento", nunca "rentabilidade".
  */
 import {
+  Area,
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
+  ComposedChart,
   Legend,
   Line,
-  LineChart,
-  ResponsiveContainer,
+  ReferenceLine,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 
 import { CHART_COLORS } from "@/components/charts/chart-colors";
-import { formatCentavosParaReais } from "@/core/money";
-import type { PontoSerieRendimento, SerieRendimento } from "@/services/rendimento-service";
-
-/** `number` (percentual já dividido, ex.: 12.5) -> "12,50%" — mesma convenção pt-BR de `page.tsx`. */
-function formatPercentual(pct: number): string {
-  const negativo = pct < 0;
-  const abs = Math.abs(pct);
-  const formatado = abs.toFixed(2).replace(".", ",");
-  return `${negativo ? "-" : ""}${formatado}%`;
-}
+import { corDoSinal } from "@/components/rendimento/celulas";
+import {
+  CaixaTooltip,
+  ContainerGrafico,
+  dominioAjustado,
+  MARGEM,
+  TICK_PROPS,
+} from "@/components/rendimento/grafico-base";
+import {
+  formatCentavosParaReais,
+  formatMesCurto,
+  formatPercentual,
+  formatReaisAbreviado,
+  formatReaisAbreviadoComSinal,
+  iconeTendencia,
+} from "@/components/rendimento/formatadores";
+import type { SerieRendimento } from "@/services/rendimento-service";
 
 interface PontoGrafico {
-  mesReferencia: string;
+  mes: string;
   valorInvestidoCentavos: number | null;
   valorAtualCentavos: number;
   rendimentoCentavos: number | null;
   rendimentoPct: number | null;
+  /** Faixa entre as duas curvas (formato de dado do Recharts para área de intervalo). */
+  faixa: [number, number] | null;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function TooltipEvolucao(props: any) {
-  const { active, payload } = props as {
-    active?: boolean;
-    payload?: Array<{ payload: PontoGrafico }>;
-  };
-  if (!active || !payload || payload.length === 0) return null;
+const SEM_HISTORICO = "sem histórico suficiente";
 
-  const ponto = payload[0]?.payload;
-  if (!ponto) return null;
-
+function RendimentoTexto({ ponto }: { ponto: Pick<PontoGrafico, "rendimentoCentavos" | "rendimentoPct"> }) {
+  if (ponto.rendimentoCentavos === null) return <>{SEM_HISTORICO}</>;
   return (
-    <div
-      className="flex flex-col gap-1 rounded-md border px-3 py-2 text-sm"
-      style={{
-        background: CHART_COLORS.surface1,
-        borderColor: CHART_COLORS.gridline,
-        color: CHART_COLORS.textPrimary,
-      }}
-    >
-      <span className="font-medium" style={{ color: CHART_COLORS.textSecondary }}>
-        Mês: {ponto.mesReferencia}
-      </span>
-      <span>
-        Valor investido:{" "}
-        {ponto.valorInvestidoCentavos === null
-          ? "sem histórico suficiente"
-          : formatCentavosParaReais(ponto.valorInvestidoCentavos)}
-      </span>
+    <>
+      {iconeTendencia(ponto.rendimentoCentavos)} {formatCentavosParaReais(ponto.rendimentoCentavos)}
+      {ponto.rendimentoPct !== null && ` (${formatPercentual(ponto.rendimentoPct)})`}
+    </>
+  );
+}
+
+function TooltipEvolucao({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<{ payload: PontoGrafico }>;
+}) {
+  const ponto = payload?.[0]?.payload;
+  if (!active || !ponto) return null;
+  return (
+    <CaixaTooltip titulo={`Mês: ${ponto.mes}`}>
       <span>Valor atual: {formatCentavosParaReais(ponto.valorAtualCentavos)}</span>
       <span>
-        Rendimento:{" "}
-        {ponto.rendimentoCentavos === null
-          ? "sem histórico suficiente"
-          : formatCentavosParaReais(ponto.rendimentoCentavos)}
-        {ponto.rendimentoPct !== null && ` (${formatPercentual(ponto.rendimentoPct)})`}
+        Valor investido:{" "}
+        {ponto.valorInvestidoCentavos === null ? SEM_HISTORICO : formatCentavosParaReais(ponto.valorInvestidoCentavos)}
       </span>
-    </div>
+      <span>
+        Rendimento: <RendimentoTexto ponto={ponto} />
+      </span>
+    </CaixaTooltip>
+  );
+}
+
+function TooltipBarras({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: ReadonlyArray<{ payload: PontoGrafico }>;
+}) {
+  const ponto = payload?.[0]?.payload;
+  if (!active || !ponto) return null;
+  return (
+    <CaixaTooltip titulo={`Mês: ${ponto.mes}`}>
+      <span>
+        Rendimento acumulado: <RendimentoTexto ponto={ponto} />
+      </span>
+    </CaixaTooltip>
+  );
+}
+
+/** Tick do eixo X das barras: mês + valor com ícone/sinal (sinal visível mesmo sem a cor). */
+function TickMesComValor({
+  dados,
+  x = 0,
+  y = 0,
+  index = 0,
+}: {
+  dados: PontoGrafico[];
+  x?: number;
+  y?: number;
+  index?: number;
+}) {
+  const p = dados[index];
+  if (!p) return null;
+  const v = p.rendimentoCentavos;
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <text x={0} y={14} textAnchor="middle" fontSize={12} fill={CHART_COLORS.textMuted}>
+        {p.mes}
+      </text>
+      <text
+        x={0}
+        y={29}
+        textAnchor="middle"
+        fontSize={11}
+        fill={v === null ? CHART_COLORS.textMuted : (corDoSinal(v) ?? CHART_COLORS.textMuted)}
+      >
+        {v === null ? "s/ hist." : `${iconeTendencia(v)} ${formatReaisAbreviadoComSinal(v)}`}
+      </text>
+    </g>
   );
 }
 
 export function GraficoEvolucaoRendimento({ serie }: { serie: SerieRendimento }) {
-  const dados: PontoGrafico[] = serie.map((p: PontoSerieRendimento) => ({
-    mesReferencia: p.mesReferencia,
+  const dados: PontoGrafico[] = serie.map((p) => ({
+    mes: formatMesCurto(p.mesReferencia),
     valorInvestidoCentavos: p.valorInvestidoCentavos,
     valorAtualCentavos: p.valorAtualCentavos,
     rendimentoCentavos: p.rendimentoCentavos,
     rendimentoPct: p.rendimentoPct,
+    faixa:
+      p.valorInvestidoCentavos === null
+        ? null
+        : [
+            Math.min(p.valorInvestidoCentavos, p.valorAtualCentavos),
+            Math.max(p.valorInvestidoCentavos, p.valorAtualCentavos),
+          ],
   }));
+  const semHistorico = dados.filter((d) => d.rendimentoCentavos === null).map((d) => d.mes);
 
   return (
-    <ResponsiveContainer width="100%" height={320}>
-      <LineChart data={dados} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
-        <CartesianGrid stroke={CHART_COLORS.gridline} strokeDasharray="3 3" vertical={false} />
-        <XAxis
-          dataKey="mesReferencia"
-          stroke={CHART_COLORS.textMuted}
-          tick={{ fill: CHART_COLORS.textMuted, fontSize: 12 }}
-          tickLine={false}
-        />
-        <YAxis
-          stroke={CHART_COLORS.textMuted}
-          tick={{ fill: CHART_COLORS.textMuted, fontSize: 12 }}
-          tickLine={false}
-          axisLine={false}
-          width={96}
-          tickFormatter={(valor: number) => formatCentavosParaReais(Math.trunc(valor))}
-        />
-        <Tooltip content={TooltipEvolucao} />
-        <Legend
-          formatter={(value) => (
-            <span style={{ color: CHART_COLORS.textSecondary }}>{value}</span>
-          )}
-        />
-        <Line
-          type="monotone"
-          dataKey="valorInvestidoCentavos"
-          name="Valor investido"
-          stroke={CHART_COLORS.series1Blue}
-          strokeWidth={2}
-          dot={{ r: 4, fill: CHART_COLORS.series1Blue, strokeWidth: 0 }}
-          activeDot={{ r: 5 }}
-          connectNulls={false}
-        />
-        <Line
-          type="monotone"
-          dataKey="valorAtualCentavos"
-          name="Valor atual"
-          stroke={CHART_COLORS.series2Orange}
-          strokeWidth={2}
-          dot={{ r: 4, fill: CHART_COLORS.series2Orange, strokeWidth: 0 }}
-          activeDot={{ r: 5 }}
-        />
-        <Line
-          type="monotone"
-          dataKey="rendimentoCentavos"
-          name="Rendimento"
-          stroke={CHART_COLORS.series3Green}
-          strokeWidth={2}
-          dot={{ r: 4, fill: CHART_COLORS.series3Green, strokeWidth: 0 }}
-          activeDot={{ r: 5 }}
-          connectNulls={false}
-        />
-      </LineChart>
-    </ResponsiveContainer>
+    <div className="flex flex-col gap-6">
+      <figure className="flex flex-col gap-2">
+        <figcaption className="text-sm font-medium">Evolução patrimonial</figcaption>
+        <ContainerGrafico
+          altura={320}
+          descricao="Gráfico de linhas: valor atual e valor investido por sessão de import, com a faixa de rendimento entre as duas curvas."
+        >
+          <ComposedChart data={dados} margin={MARGEM}>
+            <CartesianGrid stroke={CHART_COLORS.gridline} strokeDasharray="3 3" vertical={false} />
+            <XAxis dataKey="mes" stroke={CHART_COLORS.textMuted} tick={TICK_PROPS} tickLine={false} />
+            <YAxis
+              stroke={CHART_COLORS.textMuted}
+              tick={TICK_PROPS}
+              tickLine={false}
+              axisLine={false}
+              width={88}
+              domain={dominioAjustado}
+              tickFormatter={(v: number) => formatReaisAbreviado(v)}
+            />
+            <Tooltip content={(p) => <TooltipEvolucao {...(p as unknown as Parameters<typeof TooltipEvolucao>[0])} />} />
+            <Legend formatter={(value) => <span style={{ color: CHART_COLORS.textSecondary }}>{value}</span>} />
+            <Area
+              type="monotone"
+              dataKey="faixa"
+              name="Rendimento (faixa)"
+              legendType="none"
+              stroke="none"
+              fill={CHART_COLORS.baseline}
+              fillOpacity={0.2}
+              connectNulls={false}
+              isAnimationActive={false}
+            />
+            <Line
+              type="monotone"
+              dataKey="valorAtualCentavos"
+              name="Valor atual"
+              stroke={CHART_COLORS.series2Orange}
+              strokeWidth={2}
+              dot={{ r: 4, fill: CHART_COLORS.series2Orange, strokeWidth: 0 }}
+              activeDot={{ r: 5 }}
+            />
+            <Line
+              type="monotone"
+              dataKey="valorInvestidoCentavos"
+              name="Valor investido"
+              stroke={CHART_COLORS.series1Blue}
+              strokeWidth={2}
+              dot={{ r: 4, fill: CHART_COLORS.series1Blue, strokeWidth: 0 }}
+              activeDot={{ r: 5 }}
+              connectNulls={false}
+            />
+          </ComposedChart>
+        </ContainerGrafico>
+        <p className="text-xs text-muted-foreground">
+          A faixa cinza entre as curvas é o rendimento em cada sessão (valor atual − valor investido); passe o mouse
+          para ver os valores exatos. O eixo vertical não começa em zero.
+        </p>
+      </figure>
+
+      <figure className="flex flex-col gap-2">
+        <figcaption className="text-sm font-medium">Rendimento acumulado por sessão</figcaption>
+        <ContainerGrafico
+          altura={220}
+          descricao="Gráfico de barras: rendimento acumulado em cada sessão de import; verde para ganho, vermelho para perda."
+        >
+          <BarChart data={dados} margin={{ ...MARGEM, bottom: 24 }}>
+            <CartesianGrid stroke={CHART_COLORS.gridline} strokeDasharray="3 3" vertical={false} />
+            <XAxis
+              dataKey="mes"
+              stroke={CHART_COLORS.textMuted}
+              tickLine={false}
+              height={44}
+              interval="preserveStartEnd"
+              tick={<TickMesComValor dados={dados} />}
+            />
+            <YAxis
+              stroke={CHART_COLORS.textMuted}
+              tick={TICK_PROPS}
+              tickLine={false}
+              axisLine={false}
+              width={88}
+              tickFormatter={(v: number) => formatReaisAbreviado(v)}
+            />
+            <Tooltip
+              cursor={{ fill: CHART_COLORS.gridline, opacity: 0.4 }}
+              content={(p) => <TooltipBarras {...(p as unknown as Parameters<typeof TooltipBarras>[0])} />}
+            />
+            <ReferenceLine y={0} stroke={CHART_COLORS.baseline} />
+            <Bar dataKey="rendimentoCentavos" name="Rendimento acumulado" maxBarSize={48} isAnimationActive={false}>
+              {dados.map((d) => (
+                <Cell
+                  key={d.mes}
+                  fill={d.rendimentoCentavos !== null && d.rendimentoCentavos < 0 ? CHART_COLORS.statusCritical : CHART_COLORS.statusGood}
+                />
+              ))}
+            </Bar>
+          </BarChart>
+        </ContainerGrafico>
+        {semHistorico.length > 0 && (
+          <p className="text-xs text-muted-foreground">
+            Sem barra = sem histórico suficiente nessa sessão ({semHistorico.join(", ")}).
+          </p>
+        )}
+      </figure>
+    </div>
   );
 }

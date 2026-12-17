@@ -15,8 +15,25 @@
  * Formato de retorno padrão (contracts/server-actions.md):
  * `{ ok: true, data } | { ok: false, erro: string, detalhes?: unknown }`.
  */
+import { revalidatePath } from "next/cache";
+
+import type { DiffVigencia } from "@/core/vigencia/diff";
 import {
   atualizarAlvo as atualizarAlvoService,
+  compararVigencias as compararVigenciasService,
+  consequenciaRemocaoAlvo as consequenciaRemocaoAlvoService,
+  desfazerUltimaVigencia as desfazerUltimaVigenciaService,
+  listarCategorias as listarCategoriasService,
+  listarVigencias as listarVigenciasService,
+  novaVigenciaEmLote as novaVigenciaEmLoteService,
+  previsualizarEdicaoLote as previsualizarEdicaoLoteService,
+  reativarAlvo as reativarAlvoService,
+  unificarCategorias as unificarCategoriasService,
+  type CategoriaDto,
+  type ConsequenciaRemocaoAlvo,
+  type LinhaLoteInput,
+  type PrevisaoEdicaoLote,
+  type VigenciaResumoDto,
   criarAlvo as criarAlvoService,
   listarAlvos as listarAlvosService,
   listarTagsExistentes as listarTagsExistentesService,
@@ -28,6 +45,12 @@ import {
 export type ActionResult<T> =
   | { ok: true; data: T }
   | { ok: false; erro: string; detalhes?: unknown };
+
+/** Revalida a tela de alvos e o layout (badges/pendências dependem dos alvos). */
+function revalidarAlvos() {
+  revalidatePath("/alvos");
+  revalidatePath("/", "layout");
+}
 
 /** Mensagens de erro do serviço já são amigáveis (pt-BR) — apenas evita vazar stack trace de exceções não previstas. */
 function mensagemDeErro(erro: unknown): string {
@@ -106,6 +129,7 @@ export async function salvarAlvo(
         tag: input.tag,
       });
     }
+    revalidarAlvos();
     const data = await listarAlvosService();
     return { ok: true, data };
   } catch (erro) {
@@ -123,6 +147,7 @@ export async function removerAlvo(input: {
 
   try {
     await removerAlvoService(input.alvoId);
+    revalidarAlvos();
     const data = await listarAlvosService();
     return { ok: true, data };
   } catch (erro) {
@@ -139,8 +164,120 @@ export async function removerAlvo(input: {
 export async function novaVigencia(): Promise<ActionResult<ListarAlvosOutput>> {
   try {
     await novaVigenciaService();
+    revalidarAlvos();
     const data = await listarAlvosService();
     return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Consequência prévia da remoção de um alvo (para a confirmação na UI). */
+export async function consequenciaRemocao(
+  alvoId: string,
+): Promise<ActionResult<ConsequenciaRemocaoAlvo>> {
+  try {
+    return { ok: true, data: await consequenciaRemocaoAlvoService(alvoId) };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Desfaz a remoção de um alvo (toast "Desfazer"). */
+export async function reativarAlvo(alvoId: string): Promise<ActionResult<ListarAlvosOutput>> {
+  try {
+    await reativarAlvoService(alvoId);
+    revalidarAlvos();
+    return { ok: true, data: await listarAlvosService() };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Categorias existentes (rótulo canônico + qtd) para o CategoriaSelect. */
+export async function listarCategorias(): Promise<ActionResult<CategoriaDto[]>> {
+  try {
+    return { ok: true, data: await listarCategoriasService() };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Unifica categorias equivalentes na vigência aberta. */
+export async function unificarCategorias(input: {
+  de: string[];
+  para: string;
+}): Promise<ActionResult<{ alvosAtualizados: number }>> {
+  if (!Array.isArray(input.de) || input.de.length === 0) {
+    return { ok: false, erro: "Escolha ao menos uma categoria para unificar." };
+  }
+  try {
+    const data = await unificarCategoriasService(input.de, input.para);
+    revalidarAlvos();
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Pré-visualiza (sem escrita) a edição em lote: validação + diff + ativos que ficarão pendentes. */
+export async function previsualizarEdicaoLote(
+  linhas: LinhaLoteInput[],
+): Promise<ActionResult<PrevisaoEdicaoLote>> {
+  try {
+    return { ok: true, data: await previsualizarEdicaoLoteService(linhas) };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Abre uma nova vigência com as linhas editadas; recusa se a validação falhar. */
+export async function abrirVigenciaEmLote(input: {
+  nome?: string;
+  descricao?: string;
+  linhas: LinhaLoteInput[];
+}): Promise<ActionResult<ListarAlvosOutput>> {
+  try {
+    await novaVigenciaEmLoteService(input);
+    revalidarAlvos();
+    return { ok: true, data: await listarAlvosService() };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Histórico de vigências (mais recente primeiro conforme o serviço). */
+export async function listarVigencias(): Promise<ActionResult<VigenciaResumoDto[]>> {
+  try {
+    return { ok: true, data: await listarVigenciasService() };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Compara duas vigências identificadas pelo início (ISO). */
+export async function compararVigencias(
+  inicioA: string,
+  inicioB: string,
+): Promise<ActionResult<DiffVigencia>> {
+  const a = new Date(inicioA);
+  const b = new Date(inicioB);
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) {
+    return { ok: false, erro: "Vigência inválida." };
+  }
+  try {
+    return { ok: true, data: await compararVigenciasService(a, b) };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Desfaz a abertura da vigência atual (guardas no serviço). */
+export async function desfazerUltimaVigencia(): Promise<ActionResult<ListarAlvosOutput>> {
+  try {
+    await desfazerUltimaVigenciaService();
+    revalidarAlvos();
+    return { ok: true, data: await listarAlvosService() };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
   }

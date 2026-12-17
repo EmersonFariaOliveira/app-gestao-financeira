@@ -13,7 +13,7 @@
  */
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { useSortableRows } from "@/hooks/use-sortable-rows";
+import { ordenarLinhas, useSortableRows } from "@/hooks/use-sortable-rows";
 
 interface LinhaTeste {
   id: number;
@@ -179,5 +179,76 @@ describe("useSortableRows", () => {
 
     expect(result.current.sortKey).toBe("valorCentavos");
     expect(result.current.sortedRows.map((r) => r.id)).toEqual([3, 4]);
+  });
+});
+
+describe("ordenarLinhas com tiebreakers", () => {
+  interface AlvoTeste {
+    id: number;
+    tag: string;
+    percentualAlvoBps: number;
+  }
+  type ColunaAlvo = "tag" | "percentualAlvoBps";
+
+  const accessorsAlvo = {
+    tag: (r: AlvoTeste) => r.tag,
+    percentualAlvoBps: (r: AlvoTeste) => r.percentualAlvoBps,
+  };
+  const tiebreakers = {
+    tag: [
+      {
+        accessor: (r: AlvoTeste) => r.percentualAlvoBps,
+        direction: "desc" as const,
+      },
+    ],
+  };
+  const rows: AlvoTeste[] = [
+    { id: 1, tag: "B", percentualAlvoBps: 1000 },
+    { id: 2, tag: "A", percentualAlvoBps: 500 },
+    { id: 3, tag: "B", percentualAlvoBps: 3000 },
+    { id: 4, tag: "A", percentualAlvoBps: 2000 },
+    { id: 5, tag: "B", percentualAlvoBps: 1000 }, // empata com id 1 em tudo
+  ];
+  const ids = (r: AlvoTeste[]) => r.map((x) => x.id);
+
+  it("tag asc: grupos em ordem asc e percentual desc dentro do grupo (empate total preserva índice original)", () => {
+    const out = ordenarLinhas<AlvoTeste, ColunaAlvo>(rows, accessorsAlvo, "tag", "asc", tiebreakers);
+    expect(ids(out)).toEqual([4, 2, 3, 1, 5]);
+  });
+
+  it("tag desc: grupos invertidos, mas percentual segue desc dentro do grupo (direção do desempate é fixa)", () => {
+    const out = ordenarLinhas<AlvoTeste, ColunaAlvo>(rows, accessorsAlvo, "tag", "desc", tiebreakers);
+    expect(ids(out)).toEqual([3, 1, 5, 4, 2]);
+  });
+
+  it("tiebreaker configurado para outra coluna não afeta a coluna ativa", () => {
+    const soParaPercentual = {
+      percentualAlvoBps: [{ accessor: (r: AlvoTeste) => r.tag, direction: "desc" as const }],
+    };
+    const out = ordenarLinhas<AlvoTeste, ColunaAlvo>(rows, accessorsAlvo, "tag", "asc", soParaPercentual);
+    // Sem desempate para "tag": empates por índice original.
+    expect(ids(out)).toEqual([2, 4, 1, 3, 5]);
+  });
+
+  it("sem tiebreakers mantém o comportamento antigo (estável por índice original)", () => {
+    const asc = ordenarLinhas<AlvoTeste, ColunaAlvo>(rows, accessorsAlvo, "tag", "asc");
+    const desc = ordenarLinhas<AlvoTeste, ColunaAlvo>(rows, accessorsAlvo, "tag", "desc");
+    expect(ids(asc)).toEqual([2, 4, 1, 3, 5]);
+    expect(ids(desc)).toEqual([1, 3, 5, 2, 4]);
+  });
+
+  it("tag vazia agrupa antes das demais em asc, com desempate por percentual desc", () => {
+    const comVazias: AlvoTeste[] = [
+      { id: 1, tag: "A", percentualAlvoBps: 100 },
+      { id: 2, tag: "", percentualAlvoBps: 200 },
+      { id: 3, tag: "", percentualAlvoBps: 900 },
+    ];
+    const out = ordenarLinhas<AlvoTeste, ColunaAlvo>(comVazias, accessorsAlvo, "tag", "asc", tiebreakers);
+    expect(ids(out)).toEqual([3, 2, 1]);
+  });
+
+  it("sortKey null devolve as linhas originais, mesmo com tiebreakers", () => {
+    const out = ordenarLinhas<AlvoTeste, ColunaAlvo>(rows, accessorsAlvo, null, "asc", tiebreakers);
+    expect(out).toBe(rows);
   });
 });

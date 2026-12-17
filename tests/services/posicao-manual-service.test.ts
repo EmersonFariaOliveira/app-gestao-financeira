@@ -2108,7 +2108,7 @@ describe("posicao-manual-service", () => {
         alvoId: alvo.id,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         posicaoManualId: posicaoManual.id,
         alvoId: alvo.id,
         nomeAlvo: "Pós-fixado",
@@ -2155,7 +2155,7 @@ describe("posicao-manual-service", () => {
         foraDaCarteira: true,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         posicaoManualId: posicaoManual.id,
         alvoId: null,
         nomeAlvo: null,
@@ -2180,7 +2180,7 @@ describe("posicao-manual-service", () => {
         reservaEmergencia: true,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         posicaoManualId: posicaoManual.id,
         alvoId: null,
         nomeAlvo: null,

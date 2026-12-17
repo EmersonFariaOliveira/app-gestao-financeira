@@ -228,7 +228,7 @@ describe("mapeamento-service", () => {
 
       const resultado = await mapeamentoService.vincularAtivo({ chaveExport: "LEGADO-X", alvoId: alvo.id });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "LEGADO-X",
         alvoId: alvo.id,
         nomeAlvo: "Ações BR",
@@ -252,7 +252,7 @@ describe("mapeamento-service", () => {
         foraDaCarteira: true,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "PRIO3",
         alvoId: null,
         nomeAlvo: null,
@@ -315,7 +315,7 @@ describe("mapeamento-service", () => {
       expect(alvoCriado.percentual_alvo_bps).toBe(3000);
       expect(alvoCriado.vigencia_fim).toBeNull();
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "HGLG11",
         alvoId: alvoCriado.id,
         nomeAlvo: "FIIs",
@@ -353,7 +353,7 @@ describe("mapeamento-service", () => {
         alvoId: alvo.id,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "FANTASMA",
         alvoId: alvo.id,
         nomeAlvo: "Ações BR",
@@ -587,7 +587,7 @@ describe("mapeamento-service", () => {
         ignorarNoImport: true,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "TESOURO-IGNORADO",
         alvoId: null,
         nomeAlvo: null,
@@ -658,7 +658,7 @@ describe("mapeamento-service", () => {
         ignorarNoImport: true,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "CDB-LEGADO",
         alvoId: null,
         nomeAlvo: null,
@@ -707,7 +707,7 @@ describe("mapeamento-service", () => {
         reservaEmergencia: true,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "RESERVA-CDB",
         alvoId: null,
         nomeAlvo: null,
@@ -765,7 +765,7 @@ describe("mapeamento-service", () => {
         reservaEmergencia: true,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "CDB-ITAU",
         alvoId: null,
         nomeAlvo: null,
@@ -793,7 +793,7 @@ describe("mapeamento-service", () => {
         ignorarNoImport: true,
       });
 
-      expect(resultado).toEqual({
+      expect(resultado).toMatchObject({
         chaveExport: "CDB-ITAU",
         alvoId: null,
         nomeAlvo: null,

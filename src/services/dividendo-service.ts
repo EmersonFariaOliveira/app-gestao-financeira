@@ -54,6 +54,13 @@ export interface ListarDividendosOutput {
    * **independente** do filtro `mes` acima — ver nota em `totalDisponivelCentavos`.
    */
   totalDisponivelCentavos: number;
+  /**
+   * Soma de `valor_centavos` de TODOS os lançamentos que batem com o filtro
+   * `mes` (disponíveis + utilizados); sem filtro, soma todos os meses. É o
+   * "quanto foi cadastrado no período" — distinto de `totalDisponivelCentavos`,
+   * que é global e considera apenas os ainda não utilizados.
+   */
+  totalLancadoFiltroCentavos: number;
 }
 
 function paraDividendoDto(d: {
@@ -160,17 +167,22 @@ export async function lancarDividendo(
 export async function listarDividendos(
   input: ListarDividendosInput = {},
 ): Promise<ListarDividendosOutput> {
-  const [lancamentos, total] = await Promise.all([
+  // Mesmo `where` para a lista e para o total lançado, garantindo que a soma
+  // sempre corresponda aos lançamentos exibidos.
+  const where = input.mes !== undefined ? { mes_referencia: input.mes } : undefined;
+  const [lancamentos, total, somaFiltro] = await Promise.all([
     prisma.dividendo.findMany({
-      where: input.mes !== undefined ? { mes_referencia: input.mes } : undefined,
+      where,
       orderBy: [{ mes_referencia: "desc" }, { criado_em: "desc" }],
     }),
     totalDisponivelCentavos(),
+    prisma.dividendo.aggregate({ where, _sum: { valor_centavos: true } }),
   ]);
 
   return {
     lancamentos: lancamentos.map(paraDividendoDto),
     totalDisponivelCentavos: total,
+    totalLancadoFiltroCentavos: somaFiltro._sum.valor_centavos ?? 0,
   };
 }
 
@@ -218,8 +230,54 @@ export async function editarDividendo(
   return paraDividendoDto(atualizado);
 }
 
-/** Exclui um dividendo AINDA disponível. Recusa com erro claro se já utilizado. */
-export async function excluirDividendo(id: string): Promise<void> {
-  await exigirDividendoDisponivel(id);
+/** Estado mínimo de um dividendo excluído, suficiente para `restaurarDividendo` (desfazer). */
+export interface DividendoSnapshot {
+  id: string;
+  chaveExport: string;
+  mesReferencia: string;
+  valorCentavos: number;
+  criadoEm: Date;
+}
+
+/**
+ * Exclui um dividendo AINDA disponível (`aporte_id = null`) e devolve o
+ * snapshot para desfazer. Recusa com erro claro se já utilizado.
+ */
+export async function excluirDividendo(id: string): Promise<DividendoSnapshot> {
+  const d = await exigirDividendoDisponivel(id);
   await prisma.dividendo.delete({ where: { id } });
+  return {
+    id: d.id,
+    chaveExport: d.chave_export,
+    mesReferencia: d.mes_referencia,
+    valorCentavos: d.valor_centavos,
+    criadoEm: d.criado_em,
+  };
+}
+
+/**
+ * Desfaz `excluirDividendo`: recria o lançamento (disponível, `aporte_id =
+ * null`) com os mesmos campos. Erro claro se o id já existe ou se a chave
+ * deixou de ser conhecida.
+ */
+export async function restaurarDividendo(snapshot: DividendoSnapshot): Promise<DividendoDto> {
+  validarMesReferencia(snapshot.mesReferencia);
+  if (!(snapshot.valorCentavos > 0)) {
+    throw new Error("restaurarDividendo: valorCentavos deve ser > 0.");
+  }
+  await exigirAtivoConhecido(snapshot.chaveExport);
+  const existente = await prisma.dividendo.findUnique({ where: { id: snapshot.id } });
+  if (existente) {
+    throw new Error(`Dividendo "${snapshot.id}" já existe — nada a restaurar.`);
+  }
+  const criado = await prisma.dividendo.create({
+    data: {
+      id: snapshot.id,
+      chave_export: snapshot.chaveExport,
+      mes_referencia: snapshot.mesReferencia,
+      valor_centavos: snapshot.valorCentavos,
+      criado_em: snapshot.criadoEm,
+    },
+  });
+  return paraDividendoDto(criado);
 }

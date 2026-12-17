@@ -38,6 +38,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { EmptyState } from "@/components/ui/empty-state";
 import { EvolucaoPatrimonialChart } from "@/components/historico/evolucao-patrimonial-chart";
 import { SugeridoVsExecutadoChart } from "@/components/historico/sugerido-vs-executado-chart";
 import { formatCentavosParaReais } from "@/core/money";
@@ -127,13 +128,11 @@ export default function HistoricoPage() {
         </CardHeader>
         <CardContent>
           {dados.serieMensal.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Nenhum import confirmado ainda — importe os CSVs do mês em{" "}
-              <Link href="/import" className="underline">
-                /import
-              </Link>{" "}
-              para começar o histórico.
-            </p>
+            <EmptyState
+              titulo="Nenhum import confirmado ainda"
+              descricao="Importe os CSVs do mês para começar o histórico."
+              acao={{ rotulo: "Ir para Import", href: "/import" }}
+            />
           ) : temSerieSuficiente ? (
             <EvolucaoPatrimonialChart serieMensal={dados.serieMensal} />
           ) : (

@@ -13,6 +13,7 @@
  * roda no ambiente "node" padrão do projeto (ver vitest.config.ts).
  */
 import { describe, expect, it } from "vitest";
+import { chaveCategoria } from "@/core/categoria/categoria";
 import { corParaTag } from "@/components/ui/tag-badge";
 
 const MATIZES_ESPERADOS = Array.from({ length: 8 }, (_, i) => `var(--tag-hue-${i + 1})`);
@@ -64,5 +65,38 @@ describe("corParaTag", () => {
     const tags = ["A-AÇÕES", "R-REAL ESTATE", "C-CAIXA", "F-FIIS", "I-INTERNACIONAL"];
     const cores = new Set(tags.map(corParaTag));
     expect(cores.size).toBeGreaterThan(1);
+  });
+});
+
+import { iconeParaTag } from "@/components/ui/tag-badge";
+
+describe("iconeParaTag", () => {
+  it("é estável para a mesma tag", () => {
+    expect(iconeParaTag("A-AÇÕES")).toBe(iconeParaTag("A-AÇÕES"));
+  });
+  it("tags equivalentes no rótulo canônico dão o mesmo ícone", () => {
+    expect(iconeParaTag("Ações")).toBe(iconeParaTag("  acoes "));
+    expect(iconeParaTag("Renda Fixa")).toBe(iconeParaTag("renda   fixa"));
+  });
+});
+
+describe("corParaTag após refactor do hash", () => {
+  it("tags equivalentes têm a mesma cor (FR-036)", () => {
+    expect(corParaTag("Ações")).toBe(corParaTag("acoes "));
+    expect(corParaTag("Renda Fixa")).toBe(corParaTag("renda   fixa"));
+  });
+
+  it("mantém matizes fixos (FNV-1a mod 8 sobre a chave canônica) para tags conhecidas", () => {
+    const fnv = (t: string) => {
+      let h = 0x811c9dc5;
+      for (let i = 0; i < t.length; i++) {
+        h ^= t.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+      return (h >>> 0) % 8;
+    };
+    for (const t of ["A-AÇÕES", "R-REAL ESTATE", "", "Caixa"]) {
+      expect(corParaTag(t)).toBe(`var(--tag-hue-${fnv(chaveCategoria(t)) + 1})`);
+    }
   });
 });

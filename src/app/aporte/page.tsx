@@ -17,15 +17,19 @@
  * lista de pendências com link para /vinculos.
  */
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import {
   calcular,
   prepararCalculadora,
   registrarAporte,
+  salvarSimulacao,
   type CalcularActionInput,
 } from "@/app/actions/aporte";
+import { ListaComprasBotao } from "@/components/aporte/lista-compras";
+import { SimulacaoTabelas } from "@/components/aporte/simulacao-tabelas";
+import { SimulacoesSalvas } from "@/components/aporte/simulacoes-salvas";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -47,6 +51,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Slider } from "@/components/ui/slider";
 import {
   SortableTableHead,
   Table,
@@ -59,7 +64,17 @@ import {
 import { formatBps, formatCentavosParaReais, parseDecimalParaCentavos } from "@/core/money";
 import { useSortableRows } from "@/hooks/use-sortable-rows";
 import type { AjusteUsuario, LinhaDivisao } from "@/core/motor";
-import type { CalcularOutput, LinhaAporte, PrepararCalculadoraOutput } from "@/services/aporte-service";
+import type {
+  CalcularOutput,
+  LinhaAporte,
+  PrepararCalculadoraOutput,
+  ResultadoSimulacao,
+} from "@/services/aporte-service";
+
+/** Slider: passo R$ 50 e piso de faixa R$ 1.000 (em centavos). */
+const PASSO_SLIDER_CENTAVOS = 5000;
+const FAIXA_MINIMA_SLIDER_CENTAVOS = 100000;
+const DEBOUNCE_SLIDER_MS = 200;
 
 /**
  * Converte centavos para uma string decimal simples ("1234,56"), sem
@@ -82,6 +97,7 @@ interface LinhaCombinada {
   nome: string;
   valorAtualCentavos: number;
   percentualAtualBps: number;
+  percentualAlvoBps: number;
   deficitCentavos: number;
   valorSugeridoCentavos: number;
   origem: LinhaDivisao["origem"] | undefined;
@@ -115,6 +131,13 @@ export default function AportePage() {
   const [registrando, setRegistrando] = useState(false);
   const [registrado, setRegistrado] = useState<string | null>(null);
 
+  // Simulações salvas (nunca registram aporte).
+  const [dialogSalvarAberto, setDialogSalvarAberto] = useState(false);
+  const [nomeSimulacao, setNomeSimulacao] = useState("");
+  const [salvando, setSalvando] = useState(false);
+  const [refreshSimulacoes, setRefreshSimulacoes] = useState(0);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
     let cancelado = false;
     (async () => {
@@ -144,6 +167,7 @@ export default function AportePage() {
     // `resultado.resultado.divisao`. Ver `CalcularOutput.nomesPorAlvoId`
     // (src/services/aporte-service.ts) para o porquê.
     const nomePorAlvoId = new Map(Object.entries(resultado.nomesPorAlvoId));
+    const percentualAlvoPorAlvoId = new Map(Object.entries(resultado.percentuaisAlvoPorAlvoId));
     const divisaoPorAlvoId = new Map(resultado.resultado.divisao.map((l) => [l.alvoId, l]));
     return resultado.resultado.fila.map((item) => {
       const linhaDivisao = divisaoPorAlvoId.get(item.alvoId);
@@ -152,6 +176,7 @@ export default function AportePage() {
         nome: nomePorAlvoId.get(item.alvoId) ?? item.alvoId,
         valorAtualCentavos: item.valorAtualCentavos,
         percentualAtualBps: item.percentualAtualBps,
+        percentualAlvoBps: percentualAlvoPorAlvoId.get(item.alvoId) ?? 0,
         deficitCentavos: item.deficitCentavos,
         valorSugeridoCentavos: linhaDivisao?.valorCentavos ?? 0,
         origem: linhaDivisao?.origem,
@@ -172,7 +197,7 @@ export default function AportePage() {
   }, [linhasCombinadas]);
 
   const executarCalculo = useCallback(
-    async (novosAjustes: Record<string, number>) => {
+    async (novosAjustes: Record<string, number>, valorTexto?: string) => {
       let aporteMinimoCentavos: number;
       try {
         aporteMinimoCentavos = parseDecimalParaCentavos(aporteMinimoTexto);
@@ -186,7 +211,7 @@ export default function AportePage() {
       );
 
       const input: CalcularActionInput = {
-        valorCentavos: valorAporteTexto,
+        valorCentavos: valorTexto ?? valorAporteTexto,
         incluirDividendos,
         incluirTroco,
         aporteMinimoCentavos,
@@ -210,6 +235,104 @@ export default function AportePage() {
     },
     [aporteMinimoTexto, valorAporteTexto, incluirDividendos, incluirTroco],
   );
+
+  useEffect(
+    () => () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    },
+    [],
+  );
+
+  // Slider sincronizado ao campo de valor; recálculo com debounce (200 ms) via
+  // action `calcular` — apenas simulação, nada é registrado.
+  function handleSliderChange(centavos: number) {
+    const texto = centavosParaTextoEditavel(centavos);
+    setValorAporteTexto(texto);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    if (centavos <= 0) return;
+    debounceRef.current = setTimeout(() => {
+      void executarCalculo(ajustes, texto);
+    }, DEBOUNCE_SLIDER_MS);
+  }
+
+  function valorAtualCentavos(): number {
+    try {
+      return valorAporteTexto.trim() ? parseDecimalParaCentavos(valorAporteTexto) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async function handleSalvarSimulacao() {
+    if (!resultado) return;
+    const nome = nomeSimulacao.trim();
+    if (nome.length < 1 || nome.length > 80) {
+      toast.error("O nome da simulação deve ter entre 1 e 80 caracteres.");
+      return;
+    }
+    let aporteMinimoCentavos: number;
+    try {
+      aporteMinimoCentavos = parseDecimalParaCentavos(aporteMinimoTexto);
+    } catch {
+      toast.error("Aporte mínimo por transação inválido.");
+      return;
+    }
+    const resultadoSimulacao: ResultadoSimulacao & { nomesPorAlvoId: Record<string, string> } = {
+      linhas: resultado.sugestao,
+      porAlvo: resultado.porAlvo,
+      porCategoria: resultado.porCategoria,
+      trocoCentavos: resultado.resultado.trocoCentavos,
+      nomesPorAlvoId: resultado.nomesPorAlvoId,
+    };
+    setSalvando(true);
+    try {
+      const resp = await salvarSimulacao({
+        nome,
+        sessaoImportId: resultado.sessaoImportId,
+        valorTotalCentavos: resultado.valorTotalCentavos,
+        parametros: {
+          valorAporteCentavos: valorAtualCentavos(),
+          aporteMinimoCentavos,
+          incluirDividendos,
+          dividendosCentavos: incluirDividendos
+            ? resultado.valorDividendosCentavos
+            : (prep?.dividendosDisponiveisCentavos ?? 0),
+          incluirTroco,
+          trocoCentavos: incluirTroco
+            ? resultado.trocoAnteriorIncluidoCentavos
+            : (prep?.trocoAnteriorCentavos ?? 0),
+          ajustes: Object.entries(ajustes).map(([alvoId, valorCentavos]) => ({
+            alvoId,
+            valorCentavos,
+          })),
+        },
+        resultado: resultadoSimulacao,
+      });
+      if (!resp.ok) {
+        toast.error(resp.erro);
+        return;
+      }
+      toast.success(`Simulação "${nome}" salva.`);
+      setNomeSimulacao("");
+      setDialogSalvarAberto(false);
+      setRefreshSimulacoes((n) => n + 1);
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  // Faixa do slider: 0 → max(3× valor atual, soma dos déficits, R$ 1.000).
+  const maxSlider = useMemo(() => {
+    const somaDeficits =
+      resultado?.resultado.fila.reduce((acc, i) => acc + Math.max(0, i.deficitCentavos), 0) ?? 0;
+    let atual = 0;
+    try {
+      atual = valorAporteTexto.trim() ? parseDecimalParaCentavos(valorAporteTexto) : 0;
+    } catch {
+      atual = 0;
+    }
+    return Math.max(3 * atual, somaDeficits, FAIXA_MINIMA_SLIDER_CENTAVOS);
+  }, [resultado, valorAporteTexto]);
 
   function handleCalcularClick() {
     if (!valorAporteTexto.trim()) {
@@ -277,7 +400,6 @@ export default function AportePage() {
         sessaoImportId: resultado.sessaoImportId,
         sugestao: resultado.sugestao,
         executado,
-        valorTotalCentavos: resultado.valorTotalCentavos,
         valorDividendosCentavos: resultado.valorDividendosCentavos,
         trocoCentavos: resultado.resultado.trocoCentavos,
         dividendosIncluidosIds: resultado.dividendosIncluidosIds,
@@ -302,16 +424,37 @@ export default function AportePage() {
   const filaOrdenada = useSortableRows(linhasCombinadas, {
     nome: (l) => l.nome,
     percentualAtualBps: (l) => l.percentualAtualBps,
+    percentualAlvoBps: (l) => l.percentualAlvoBps,
     deficitCentavos: (l) => l.deficitCentavos,
     origem: (l) => l.origem ?? "",
   });
-  const simulacaoOrdenada = useSortableRows(resultado?.resultado.simulacaoDepois ?? [], {
-    nome: (l) =>
-      linhasCombinadas.find((c) => c.alvoId === l.alvoId)?.nome ?? l.alvoId,
-    percentualAntesBps: (l) => l.percentualAntesBps,
-    percentualDepoisBps: (l) => l.percentualDepoisBps,
-    deficitDepoisCentavos: (l) => l.deficitDepoisCentavos,
-  });
+
+  // Resumo do diálogo de execução (soma em centavos inteiros; só exibição/validação de UI).
+  const executadoCentavos: number | null = (() => {
+    if (!resultado) return null;
+    let soma = 0;
+    for (const linha of resultado.sugestao) {
+      const texto = executadoTextos[linha.alvo_id] ?? "";
+      try {
+        soma += parseDecimalParaCentavos(texto);
+      } catch {
+        return null;
+      }
+    }
+    return soma;
+  })();
+  const digitadoCentavos: number | null = (() => {
+    try {
+      return parseDecimalParaCentavos(valorAporteTexto);
+    } catch {
+      return null;
+    }
+  })();
+  const dividendosAbaixo =
+    resultado !== null &&
+    executadoCentavos !== null &&
+    resultado.valorDividendosCentavos > 0 &&
+    executadoCentavos < resultado.valorDividendosCentavos;
 
   if (fase === "carregando") {
     return (
@@ -387,6 +530,15 @@ export default function AportePage() {
               onChange={(e) => setValorAporteTexto(e.target.value)}
             />
           </Field>
+
+          <Slider
+            rotulo="Valor do aporte (simulação)"
+            min={0}
+            max={maxSlider}
+            step={PASSO_SLIDER_CENTAVOS}
+            value={Math.min(valorAtualCentavos(), maxSlider)}
+            onValueChange={handleSliderChange}
+          />
 
           <Field>
             <FieldLabel htmlFor="aporte-minimo">Aporte mínimo por transação (R$)</FieldLabel>
@@ -469,6 +621,12 @@ export default function AportePage() {
                       % atual
                     </SortableTableHead>
                     <SortableTableHead
+                      sortDirection={filaOrdenada.sortDirectionFor("percentualAlvoBps")}
+                      onSort={() => filaOrdenada.toggleSort("percentualAlvoBps")}
+                    >
+                      % alvo
+                    </SortableTableHead>
+                    <SortableTableHead
                       sortDirection={filaOrdenada.sortDirectionFor("deficitCentavos")}
                       onSort={() => filaOrdenada.toggleSort("deficitCentavos")}
                     >
@@ -499,6 +657,7 @@ export default function AportePage() {
                           )}
                         </TableCell>
                         <TableCell>{formatBps(linha.percentualAtualBps)}</TableCell>
+                        <TableCell>{formatBps(linha.percentualAlvoBps)}</TableCell>
                         <TableCell>{formatCentavosParaReais(linha.deficitCentavos)}</TableCell>
                         <TableCell>
                           <Input
@@ -585,55 +744,50 @@ export default function AportePage() {
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <SortableTableHead
-                      sortDirection={simulacaoOrdenada.sortDirectionFor("nome")}
-                      onSort={() => simulacaoOrdenada.toggleSort("nome")}
-                    >
-                      Alvo
-                    </SortableTableHead>
-                    <SortableTableHead
-                      sortDirection={simulacaoOrdenada.sortDirectionFor("percentualAntesBps")}
-                      onSort={() => simulacaoOrdenada.toggleSort("percentualAntesBps")}
-                    >
-                      % antes
-                    </SortableTableHead>
-                    <SortableTableHead
-                      sortDirection={simulacaoOrdenada.sortDirectionFor("percentualDepoisBps")}
-                      onSort={() => simulacaoOrdenada.toggleSort("percentualDepoisBps")}
-                    >
-                      % depois
-                    </SortableTableHead>
-                    <SortableTableHead
-                      sortDirection={simulacaoOrdenada.sortDirectionFor("deficitDepoisCentavos")}
-                      onSort={() => simulacaoOrdenada.toggleSort("deficitDepoisCentavos")}
-                    >
-                      Déficit depois
-                    </SortableTableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {simulacaoOrdenada.sortedRows.map((linha) => {
-                    const nome =
-                      linhasCombinadas.find((l) => l.alvoId === linha.alvoId)?.nome ??
-                      linha.alvoId;
-                    return (
-                      <TableRow key={linha.alvoId}>
-                        <TableCell>{nome}</TableCell>
-                        <TableCell>{formatBps(linha.percentualAntesBps)}</TableCell>
-                        <TableCell>{formatBps(linha.percentualDepoisBps)}</TableCell>
-                        <TableCell>
-                          {formatCentavosParaReais(linha.deficitDepoisCentavos)}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+              <SimulacaoTabelas
+                porAlvo={resultado.porAlvo.map((l) => ({
+                  ...l,
+                  percentualAlvoBps: linhasCombinadas.find((c) => c.alvoId === l.alvoId)
+                    ?.percentualAlvoBps,
+                  nome: resultado.nomesPorAlvoId[l.alvoId] ?? l.alvoId,
+                  deficitDepoisCentavos: resultado.resultado.simulacaoDepois.find(
+                    (d) => d.alvoId === l.alvoId,
+                  )?.deficitDepoisCentavos,
+                }))}
+                porCategoria={resultado.porCategoria}
+              />
             </CardContent>
-            <CardFooter className="flex items-center gap-3">
+            <CardFooter className="flex flex-wrap items-center gap-3">
+              <Dialog open={dialogSalvarAberto} onOpenChange={setDialogSalvarAberto}>
+                <DialogTrigger render={<Button variant="outline" />}>
+                  Salvar simulação
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Salvar simulação</DialogTitle>
+                    <DialogDescription>
+                      Guarda os parâmetros e o resultado exibidos. Não registra aporte nem
+                      altera posições.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <Field>
+                    <FieldLabel htmlFor="nome-simulacao">Nome (1 a 80 caracteres)</FieldLabel>
+                    <Input
+                      id="nome-simulacao"
+                      maxLength={80}
+                      value={nomeSimulacao}
+                      onChange={(e) => setNomeSimulacao(e.target.value)}
+                    />
+                  </Field>
+                  <DialogFooter>
+                    <DialogClose render={<Button variant="outline" />}>Cancelar</DialogClose>
+                    <Button onClick={() => void handleSalvarSimulacao()} disabled={salvando}>
+                      {salvando ? "Salvando…" : "Salvar"}
+                    </Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+              <ListaComprasBotao linhas={resultado.sugestao} />
               {registrado ? (
                 <p className="text-sm text-muted-foreground">
                   Aporte já registrado nesta sessão (ID {registrado}), total{" "}
@@ -686,10 +840,79 @@ export default function AportePage() {
                         </p>
                       )}
                     </div>
+                    <div className="flex flex-col gap-1 rounded-md border p-3 text-sm">
+                      <div className="flex justify-between">
+                        <span>Total considerado</span>
+                        <span>{formatCentavosParaReais(resultado.valorTotalCentavos)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Executado</span>
+                        <span>
+                          {executadoCentavos === null
+                            ? "—"
+                            : formatCentavosParaReais(executadoCentavos)}
+                        </span>
+                      </div>
+                      {executadoCentavos !== null &&
+                        executadoCentavos < resultado.valorTotalCentavos && (
+                          <>
+                            <div className="flex justify-between">
+                              <span>Não executado</span>
+                              <span>
+                                {formatCentavosParaReais(
+                                  resultado.valorTotalCentavos - executadoCentavos,
+                                )}
+                              </span>
+                            </div>
+                            <p className="text-muted-foreground">
+                              O aporte será registrado como{" "}
+                              {formatCentavosParaReais(executadoCentavos)}. Os{" "}
+                              {formatCentavosParaReais(
+                                resultado.valorTotalCentavos - executadoCentavos,
+                              )}{" "}
+                              saem do valor digitado
+                              {digitadoCentavos !== null &&
+                                digitadoCentavos >=
+                                  resultado.valorTotalCentavos - executadoCentavos &&
+                                ` (${formatCentavosParaReais(digitadoCentavos)} → ${formatCentavosParaReais(
+                                  digitadoCentavos -
+                                    (resultado.valorTotalCentavos - executadoCentavos),
+                                )})`}
+                              {resultado.valorDividendosCentavos > 0 &&
+                                "; os dividendos contam como totalmente usados"}
+                              .
+                            </p>
+                          </>
+                        )}
+                      {executadoCentavos !== null &&
+                        executadoCentavos > resultado.valorTotalCentavos && (
+                          <p className="text-muted-foreground">
+                            Executado{" "}
+                            {formatCentavosParaReais(
+                              executadoCentavos - resultado.valorTotalCentavos,
+                            )}{" "}
+                            acima do total — o aporte será registrado como{" "}
+                            {formatCentavosParaReais(executadoCentavos)}.
+                          </p>
+                        )}
+                      {dividendosAbaixo && (
+                        <p role="alert" className="text-destructive">
+                          Executado menor que os dividendos incluídos — desmarque os dividendos
+                          e recalcule.
+                        </p>
+                      )}
+                    </div>
                     <DialogFooter>
                       <DialogClose render={<Button variant="outline" />}>Cancelar</DialogClose>
-                      <Button onClick={handleConfirmarRegistro} disabled={registrando}>
-                        {registrando ? "Registrando…" : "Confirmar registro"}
+                      <Button
+                        onClick={handleConfirmarRegistro}
+                        disabled={registrando || executadoCentavos === null || dividendosAbaixo}
+                      >
+                        {registrando
+                          ? "Registrando…"
+                          : executadoCentavos === null
+                            ? "Confirmar registro"
+                            : `Confirmar registro de ${formatCentavosParaReais(executadoCentavos)}`}
                       </Button>
                     </DialogFooter>
                   </DialogContent>
@@ -699,6 +922,8 @@ export default function AportePage() {
           </Card>
         </>
       )}
+
+      <SimulacoesSalvas refreshKey={refreshSimulacoes} />
     </div>
   );
 }

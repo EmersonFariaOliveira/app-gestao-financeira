@@ -491,11 +491,11 @@ describe("config-service — importarConfigJson", () => {
 
     // Vínculos recriados apontando para os NOVOS alvos (não para os antigos ids).
     const vinculos = await mapeamentoService.listarVinculos();
-    expect(vinculos.vinculados.map((v) => v.chaveExport).sort()).toEqual([
-      "ANTIGO-ATIVO",
-      "HGLG11",
-      "PRIO3",
-    ]);
+    // Feature 004: ANTIGO-ATIVO aponta para alvo ENCERRADO => PENDENTE/ALVO_ENCERRADO
+    // (não é mais "vinculado").
+    expect(vinculos.vinculados.map((v) => v.chaveExport).sort()).toEqual(["HGLG11", "PRIO3"]);
+    expect(vinculos.pendentes.map((v) => v.chaveExport)).toEqual(["ANTIGO-ATIVO"]);
+    expect(vinculos.statusPorChave["ANTIGO-ATIVO"].motivo).toBe("ALVO_ENCERRADO");
     const acoesNovo = listagem.alvos.find((a) => a.nome === "Ações BR")!;
     const vinculoPrio3 = vinculos.vinculados.find((v) => v.chaveExport === "PRIO3")!;
     expect(vinculoPrio3.alvoId).toBe(acoesNovo.id);

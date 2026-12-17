@@ -592,6 +592,10 @@ async function chavesElegiveisDaSessao(sessaoId: string): Promise<Map<string, nu
  * `valorInvestidoCentavos` de início/fim é `null` (não 0) — "sem histórico
  * suficiente" genuíno (FR-010), inclusive quando o subconjunto recebido já
  * vem vazio (bucket sem NENHUMA chave, ex.: nenhum ativo fora da carteira).
+ *
+ * `inicio`/`fim` acima servem SÓ ao rendimento do período. `pontoInicio`/
+ * `pontoFim` refletem cada sessão por si só (`consolidarPontoIsolado`) e são
+ * o que a UI exibe como valor atual/investido/rendimento total.
  */
 async function consolidarSubconjunto(
   elegiveisInicio: Map<string, number>,
@@ -601,8 +605,29 @@ async function consolidarSubconjunto(
 ): Promise<{
   inicio: { valorAtualCentavos: number; valorInvestidoCentavos: number | null };
   fim: { valorAtualCentavos: number; valorInvestidoCentavos: number | null };
+  pontoInicio: { valorAtualCentavos: number; valorInvestidoCentavos: number | null };
+  pontoFim: { valorAtualCentavos: number; valorInvestidoCentavos: number | null };
 }> {
   const uniaoChaves = new Set<string>([...elegiveisInicio.keys(), ...elegiveisFim.keys()]);
+
+  // Resolve o valor investido UMA vez por (chave, ponta) — reutilizado tanto
+  // pelo matching do período quanto pelos pontos isolados.
+  const investidoInicio = new Map<string, number | null>();
+  const investidoFim = new Map<string, number | null>();
+  for (const chaveExport of uniaoChaves) {
+    if (elegiveisInicio.has(chaveExport)) {
+      investidoInicio.set(
+        chaveExport,
+        (await resolverValorInvestido(chaveExport, sessaoInicioId)).valorInvestidoCentavos,
+      );
+    }
+    if (elegiveisFim.has(chaveExport)) {
+      investidoFim.set(
+        chaveExport,
+        (await resolverValorInvestido(chaveExport, sessaoFimId)).valorInvestidoCentavos,
+      );
+    }
+  }
 
   let valorAtualInicio = 0;
   let valorAtualFim = 0;
@@ -616,23 +641,18 @@ async function consolidarSubconjunto(
 
     // Presente em apenas uma ponta (ou ausente de ambas, impossível dado que
     // veio da união) — sem dado completo nas duas pontas, exclui dos DOIS
-    // totais.
+    // totais do PERÍODO (os pontos isolados abaixo a consideram normalmente).
     if (atualInicio === undefined || atualFim === undefined) continue;
 
-    const [resolvidoInicio, resolvidoFim] = await Promise.all([
-      resolverValorInvestido(chaveExport, sessaoInicioId),
-      resolverValorInvestido(chaveExport, sessaoFimId),
-    ]);
-
-    if (resolvidoInicio.valorInvestidoCentavos === null || resolvidoFim.valorInvestidoCentavos === null) {
-      continue;
-    }
+    const resolvidoInicio = investidoInicio.get(chaveExport) ?? null;
+    const resolvidoFim = investidoFim.get(chaveExport) ?? null;
+    if (resolvidoInicio === null || resolvidoFim === null) continue;
 
     algumaChaveContribuiu = true;
     valorAtualInicio += atualInicio;
     valorAtualFim += atualFim;
-    valorInvestidoInicio = (valorInvestidoInicio ?? 0) + resolvidoInicio.valorInvestidoCentavos;
-    valorInvestidoFim = (valorInvestidoFim ?? 0) + resolvidoFim.valorInvestidoCentavos;
+    valorInvestidoInicio = (valorInvestidoInicio ?? 0) + resolvidoInicio;
+    valorInvestidoFim = (valorInvestidoFim ?? 0) + resolvidoFim;
   }
 
   if (!algumaChaveContribuiu) {
@@ -643,7 +663,38 @@ async function consolidarSubconjunto(
   return {
     inicio: { valorAtualCentavos: valorAtualInicio, valorInvestidoCentavos: valorInvestidoInicio },
     fim: { valorAtualCentavos: valorAtualFim, valorInvestidoCentavos: valorInvestidoFim },
+    pontoInicio: consolidarPontoIsolado(elegiveisInicio, investidoInicio),
+    pontoFim: consolidarPontoIsolado(elegiveisFim, investidoFim),
   };
+}
+
+/**
+ * Ponto de UMA sessão por si só (sem exigir presença na outra ponta): soma
+ * as chaves da sessão com valor investido resolvível (chave sem investido
+ * fica fora do atual E do investido — mesma regra "nunca total cheio contra
+ * parcial"). Se NENHUMA chave tem investido resolvível, investido é `null`
+ * (FR-010, nunca 0) e o valor atual é o total real das chaves da sessão
+ * (há valor, só não há base para rendimento).
+ */
+function consolidarPontoIsolado(
+  elegiveis: Map<string, number>,
+  investidoPorChave: Map<string, number | null>,
+): { valorAtualCentavos: number; valorInvestidoCentavos: number | null } {
+  let atualResolvido = 0;
+  let investido = 0;
+  let atualTotal = 0;
+  let algumaResolvida = false;
+  for (const [chave, atual] of elegiveis) {
+    atualTotal += atual;
+    const inv = investidoPorChave.get(chave) ?? null;
+    if (inv === null) continue;
+    algumaResolvida = true;
+    atualResolvido += atual;
+    investido += inv;
+  }
+  return algumaResolvida
+    ? { valorAtualCentavos: atualResolvido, valorInvestidoCentavos: investido }
+    : { valorAtualCentavos: atualTotal, valorInvestidoCentavos: null };
 }
 
 /**
@@ -665,7 +716,7 @@ async function calcularRendimentoPeriodoDeChaves(
   sessaoInicioId: string,
   sessaoFimId: string,
 ): Promise<RendimentoPeriodo> {
-  const { inicio, fim } = await consolidarSubconjunto(
+  const { inicio, fim, pontoInicio, pontoFim } = await consolidarSubconjunto(
     elegiveisInicio,
     elegiveisFim,
     sessaoInicioId,
@@ -673,7 +724,7 @@ async function calcularRendimentoPeriodoDeChaves(
   );
 
   if (sessaoInicioId === sessaoFimId) {
-    const ponto = calcularRendimentoPonto(inicio);
+    const ponto = calcularRendimentoPonto(pontoInicio);
     return {
       sessaoInicioId,
       sessaoFimId,
@@ -684,12 +735,20 @@ async function calcularRendimentoPeriodoDeChaves(
     };
   }
 
-  return calcularRendimentoPeriodo({
+  // Rendimento do PERÍODO: só chaves presentes e com investido nas duas
+  // pontas (ativo novo/vendido = "sem histórico", FR-010). Já os pontos
+  // exibidos (`pontoInicio`/`pontoFim`) refletem cada sessão por si só.
+  const periodo = calcularRendimentoPeriodo({
     sessaoInicioId,
     sessaoFimId,
     pontoInicio: inicio,
     pontoFim: fim,
   });
+  return {
+    ...periodo,
+    pontoInicio: calcularRendimentoPonto(pontoInicio),
+    pontoFim: calcularRendimentoPonto(pontoFim),
+  };
 }
 
 /**

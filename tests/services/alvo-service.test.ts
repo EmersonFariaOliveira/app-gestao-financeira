@@ -54,6 +54,9 @@ afterAll(async () => {
 
 /** Limpa todas as tabelas (ordem respeita FKs, igual a prisma/seed.ts). */
 async function resetDb() {
+  await prisma.incremento_valor_investido_pendente.deleteMany();
+  await prisma.simulacao_aporte.deleteMany();
+  await prisma.vigencia_alvo.deleteMany();
   await prisma.dividendo.deleteMany();
   await prisma.aporte.deleteMany();
   await prisma.posicao.deleteMany();
@@ -591,6 +594,310 @@ describe("alvo-service", () => {
 
       const tags = await alvoService.listarTagsExistentes();
       expect(tags).toEqual(["A-AÇÕES", "C-CAIXA"]);
+    });
+  });
+
+  // ---------------------------------------------------------------------
+  // Feature 004
+  // ---------------------------------------------------------------------
+
+  async function cenarioBase() {
+    const a = await alvoService.criarAlvo({ nome: "Ações", percentualAlvoBps: 6000, tag: "A-AÇÕES" });
+    const b = await alvoService.criarAlvo({ nome: "FIIs", percentualAlvoBps: 4000, tag: "R-REAL" });
+    const csvA = await prisma.ativo_mapeado.create({ data: { chave_export: "PETR4", alvo_id: a.id } });
+    const csvB = await prisma.ativo_mapeado.create({ data: { chave_export: "HGLG11", alvo_id: b.id } });
+    const manA = await prisma.posicao_manual.create({
+      data: { chave_manual: "CDB-M", instituicao: "X", descricao: "CDB", alvo_id: a.id },
+    });
+    const manB = await prisma.posicao_manual.create({
+      data: { chave_manual: "LCI-M", instituicao: "X", descricao: "LCI", alvo_id: b.id },
+    });
+    return { a, b, csvA, csvB, manA, manB };
+  }
+
+  async function aporteQualquer() {
+    const sessao = await prisma.sessao_import.create({
+      data: { mes_referencia: "2026-06", data_export: new Date("2026-06-28"), status: "VIGENTE", instituicoes: "[]" },
+    });
+    return prisma.aporte.create({
+      data: {
+        sessao_import_id: sessao.id,
+        valor_total_centavos: 1000,
+        valor_dividendos_centavos: 0,
+        sugestao: "[]",
+        executado: "[]",
+        troco_centavos: 0,
+      },
+    });
+  }
+
+  describe("contagem de vinculados (status único)", () => {
+    it("conta CSV + manuais ativas VINCULADOS; ignora fora/reserva/manual inativa", async () => {
+      const { a } = await cenarioBase();
+      await prisma.ativo_mapeado.create({ data: { chave_export: "FORA1", alvo_id: a.id, fora_da_carteira: true } });
+      await prisma.ativo_mapeado.create({ data: { chave_export: "RES1", alvo_id: a.id, reserva_emergencia: true } });
+      await prisma.posicao_manual.create({
+        data: { chave_manual: "INAT", instituicao: "X", descricao: "i", alvo_id: a.id, ativo: false },
+      });
+      const l = await alvoService.listarAlvos();
+      const la = l.alvos.find((x) => x.id === a.id)!;
+      expect(la.qtdVinculados).toBe(2);
+      expect(la.qtdManuais).toBe(1);
+      expect(la.qtdAtivosMapeados).toBe(2);
+      expect(la.contagemIncluiManuais).toBe(true);
+    });
+  });
+
+  describe("novaVigenciaEmLote / previsualizarEdicaoLote", () => {
+    it("recusa soma inválida e não escreve nada", async () => {
+      const { a } = await cenarioBase();
+      await expect(
+        alvoService.novaVigenciaEmLote({ linhas: [{ origemAlvoId: a.id, nome: "Ações", percentualBps: 5000 }] }),
+      ).rejects.toThrow(/inválida/);
+      expect(await prisma.vigencia_alvo.count()).toBe(0);
+      expect(await prisma.alvo.count({ where: { vigencia_fim: null } })).toBe(2);
+    });
+
+    it("preserva vínculos dos mantidos (CSV e manual) e desvincula os removidos", async () => {
+      const { a, b, csvA, csvB, manA, manB } = await cenarioBase();
+      const r = await alvoService.novaVigenciaEmLote({
+        nome: "Rebalanceamento",
+        descricao: "teste",
+        linhas: [
+          { origemAlvoId: a.id, nome: "Ações BR", percentualBps: 7000, tag: "A-AÇÕES" },
+          { nome: "Exterior", percentualBps: 3000, tag: "E" },
+        ],
+      });
+      expect(r.alvos).toHaveLength(2);
+      const novoA = r.alvos.find((x) => x.nome === "Ações BR")!;
+
+      const antigoA = await prisma.alvo.findUnique({ where: { id: a.id } });
+      const antigoB = await prisma.alvo.findUnique({ where: { id: b.id } });
+      expect(antigoA!.vigencia_fim).not.toBeNull();
+      expect(antigoB!.vigencia_fim).not.toBeNull();
+      expect((await prisma.alvo.findUnique({ where: { id: novoA.id } }))!.origem_alvo_id).toBe(a.id);
+
+      expect((await prisma.ativo_mapeado.findUnique({ where: { id: csvA.id } }))!.alvo_id).toBe(novoA.id);
+      expect((await prisma.posicao_manual.findUnique({ where: { id: manA.id } }))!.alvo_id).toBe(novoA.id);
+      expect((await prisma.ativo_mapeado.findUnique({ where: { id: csvB.id } }))!.alvo_id).toBeNull();
+      expect((await prisma.posicao_manual.findUnique({ where: { id: manB.id } }))!.alvo_id).toBeNull();
+
+      expect(r.desvinculados).toEqual(
+        expect.arrayContaining([
+          { tipo: "CSV", id: csvB.id, alvoIdAnterior: b.id },
+          { tipo: "MANUAL", id: manB.id, alvoIdAnterior: b.id },
+        ]),
+      );
+      const reg = await prisma.vigencia_alvo.findFirst();
+      expect(reg!.nome).toBe("Rebalanceamento");
+      expect(reg!.descricao).toBe("teste");
+      expect(JSON.parse(reg!.desvinculados)).toHaveLength(2);
+      expect(reg!.inicio.getTime()).toBe(antigoA!.vigencia_fim!.getTime());
+    });
+
+    it("previsualizar devolve diff e validação sem escrever", async () => {
+      const { a, b } = await cenarioBase();
+      const p = await alvoService.previsualizarEdicaoLote([
+        { origemAlvoId: a.id, nome: "Ações", percentualBps: 7000, tag: "A-AÇÕES" },
+        { nome: "Novo", percentualBps: 3000 },
+      ]);
+      expect(p.validacao.ok).toBe(true);
+      expect(p.diff.entraram.map((x) => x.nome)).toEqual(["Novo"]);
+      expect(p.diff.sairam).toEqual([expect.objectContaining({ alvoId: b.id, qtdVinculos: 2 })]);
+      expect(p.diff.mudaram).toHaveLength(1);
+      expect(p.qtdFicamPendentes).toBe(2);
+      expect(await prisma.vigencia_alvo.count()).toBe(0);
+      expect(await prisma.alvo.count()).toBe(2);
+
+      const inv = await alvoService.previsualizarEdicaoLote([{ origemAlvoId: a.id, nome: "Ações", percentualBps: 5000 }]);
+      expect(inv.validacao.ok).toBe(false);
+    });
+
+    it("linha sem origemAlvoId é alvo novo mesmo com mesmo nome (FR-024)", async () => {
+      const { a, csvA } = await cenarioBase();
+      const p = await alvoService.previsualizarEdicaoLote([
+        { nome: "Ações", percentualBps: 5000, tag: "A-AÇÕES" },
+        { origemAlvoId: a.id, nome: "Ações 2", percentualBps: 5000, tag: "A-AÇÕES" },
+      ]);
+      expect(p.diff.entraram.map((x) => x.nome)).toEqual(["Ações"]);
+      const r = await alvoService.novaVigenciaEmLote({
+        linhas: [
+          { nome: "FIIs", percentualBps: 5000 },
+          { origemAlvoId: a.id, nome: "Ações", percentualBps: 5000, tag: "A-AÇÕES" },
+        ],
+      });
+      const fiis = r.alvos.find((x) => x.nome === "FIIs")!;
+      expect((await prisma.alvo.findUnique({ where: { id: fiis.id } }))!.origem_alvo_id).toBeNull();
+      expect((await prisma.ativo_mapeado.findUnique({ where: { id: csvA.id } }))!.alvo_id).toBe(
+        r.alvos.find((x) => x.nome === "Ações")!.id,
+      );
+      expect(r.desvinculados.length).toBeGreaterThan(0);
+    });
+
+    it("novaVigencia() grava linhagem e vigencia_alvo", async () => {
+      const { a } = await cenarioBase();
+      const { alvos } = await alvoService.novaVigencia();
+      const clone = alvos.find((x) => x.nome === "Ações")!;
+      expect((await prisma.alvo.findUnique({ where: { id: clone.id } }))!.origem_alvo_id).toBe(a.id);
+      expect(await prisma.vigencia_alvo.count()).toBe(1);
+    });
+  });
+
+  describe("listarVigencias / compararVigencias", () => {
+    it("lista vigência legada (sem registro) como não desfazível e a nova como desfazível", async () => {
+      const { a } = await cenarioBase();
+      let v = await alvoService.listarVigencias();
+      expect(v).toHaveLength(1);
+      expect(v[0].desfazivel).toBe(false);
+      expect(v[0].motivoNaoDesfazivel).toMatch(/legada/);
+
+      await alvoService.novaVigenciaEmLote({
+        nome: "V2",
+        linhas: [
+          { origemAlvoId: a.id, nome: "Ações", percentualBps: 10000, tag: "A-AÇÕES" },
+        ],
+      });
+      v = await alvoService.listarVigencias();
+      expect(v).toHaveLength(2);
+      expect(v[0].fim).toBeNull();
+      expect(v[0].nome).toBe("V2");
+      expect(v[0].qtdAlvos).toBe(1);
+      expect(v[0].desfazivel).toBe(true);
+      expect(v[1].fim).not.toBeNull();
+      expect(v[1].desfazivel).toBe(false);
+      expect(v[1].qtdAlvos).toBe(2);
+    });
+
+    it("compara vigências pela linhagem (renomeado conta como mudança, não entrou/saiu)", async () => {
+      const { a } = await cenarioBase();
+      await alvoService.novaVigenciaEmLote({
+        linhas: [{ origemAlvoId: a.id, nome: "Ações Brasil", percentualBps: 10000, tag: "A-AÇÕES" }],
+      });
+      const [nova, antiga] = await alvoService.listarVigencias();
+      const diff = await alvoService.compararVigencias(antiga.inicio, nova.inicio);
+      expect(diff.entraram).toHaveLength(0);
+      expect(diff.mudaram).toEqual([expect.objectContaining({ renomeadoDe: "Ações", paraBps: 10000 })]);
+      expect(diff.sairam.map((s) => s.nome)).toEqual(["FIIs"]);
+    });
+  });
+
+  describe("desfazerUltimaVigencia", () => {
+    async function cenarioComLote() {
+      const base = await cenarioBase();
+      const r = await alvoService.novaVigenciaEmLote({
+        linhas: [
+          { origemAlvoId: base.a.id, nome: "Ações", percentualBps: 10000, tag: "A-AÇÕES" },
+        ],
+      });
+      return { ...base, novoA: r.alvos[0] };
+    }
+
+    it("sucesso: restaura vínculos, reabre anteriores e apaga a vigência desfeita", async () => {
+      const { a, b, csvA, csvB, manA, manB, novoA } = await cenarioComLote();
+      const r = await alvoService.desfazerUltimaVigencia();
+      expect(r.alvosReabertos).toBe(2);
+
+      expect(await prisma.alvo.findUnique({ where: { id: novoA.id } })).toBeNull();
+      expect(await prisma.vigencia_alvo.count()).toBe(0);
+      const abertos = await prisma.alvo.findMany({ where: { vigencia_fim: null } });
+      expect(abertos.map((x) => x.id).sort()).toEqual([a.id, b.id].sort());
+      expect((await prisma.ativo_mapeado.findUnique({ where: { id: csvA.id } }))!.alvo_id).toBe(a.id);
+      expect((await prisma.posicao_manual.findUnique({ where: { id: manA.id } }))!.alvo_id).toBe(a.id);
+      expect((await prisma.ativo_mapeado.findUnique({ where: { id: csvB.id } }))!.alvo_id).toBe(b.id);
+      expect((await prisma.posicao_manual.findUnique({ where: { id: manB.id } }))!.alvo_id).toBe(b.id);
+    });
+
+    it("bloqueado com aporte posterior", async () => {
+      await cenarioComLote();
+      await aporteQualquer();
+      await expect(alvoService.desfazerUltimaVigencia()).rejects.toThrow(/aporte/);
+      expect(await prisma.alvo.count({ where: { vigencia_fim: null } })).toBe(1);
+    });
+
+    it("bloqueado com vínculo a alvo novo (sem origem)", async () => {
+      await cenarioComLote();
+      const novo = await alvoService.criarAlvo({ nome: "Extra", percentualAlvoBps: 100 });
+      await prisma.ativo_mapeado.create({ data: { chave_export: "NOVO1", alvo_id: novo.id } });
+      await expect(alvoService.desfazerUltimaVigencia()).rejects.toThrow(/sem origem/);
+    });
+
+    it("bloqueado se um desvinculado já foi re-vinculado", async () => {
+      const { csvB, novoA } = await cenarioComLote();
+      await prisma.ativo_mapeado.update({ where: { id: csvB.id }, data: { alvo_id: novoA.id } });
+      await expect(alvoService.desfazerUltimaVigencia()).rejects.toThrow(/vinculado ou reclassificado/);
+    });
+
+    it("bloqueado se um desvinculado foi marcado depois como fora da carteira", async () => {
+      const { csvB } = await cenarioComLote();
+      await prisma.ativo_mapeado.update({ where: { id: csvB.id }, data: { fora_da_carteira: true } });
+      await expect(alvoService.desfazerUltimaVigencia()).rejects.toThrow(/reclassificado/);
+    });
+
+    it("bloqueado se um manual desvinculado foi marcado depois como reserva", async () => {
+      const { manB } = await cenarioComLote();
+      await prisma.posicao_manual.update({ where: { id: manB.id }, data: { reserva_emergencia: true } });
+      await expect(alvoService.desfazerUltimaVigencia()).rejects.toThrow(/reclassificado/);
+    });
+
+    it("bloqueado com vigência legada (sem registro)", async () => {
+      await cenarioBase();
+      await expect(alvoService.desfazerUltimaVigencia()).rejects.toThrow(/legada/);
+    });
+
+    it("bloqueado se incremento pendente aponta para alvo da vigência atual", async () => {
+      const { novoA } = await cenarioComLote();
+      // aporte anterior à vigência não bloqueia pela guarda de aporte; cria incremento direto.
+      const ap = await aporteQualquer();
+      await prisma.aporte.update({ where: { id: ap.id }, data: { criado_em: new Date("2020-01-01") } });
+      await prisma.incremento_valor_investido_pendente.create({
+        data: { alvo_id: novoA.id, chave_export: "PETR4", aporte_id: ap.id, valor_incremento_centavos: 100 },
+      });
+      await expect(alvoService.desfazerUltimaVigencia()).rejects.toThrow(/incrementos/);
+    });
+  });
+
+  describe("categorias", () => {
+    it("lista equivalentes agrupadas com rótulo canônico e unifica só na vigência aberta", async () => {
+      await alvoService.criarAlvo({ nome: "A", percentualAlvoBps: 5000, tag: "Renda Fixa" });
+      await alvoService.criarAlvo({ nome: "B", percentualAlvoBps: 2500, tag: "renda  fixa" });
+      await alvoService.criarAlvo({ nome: "C", percentualAlvoBps: 2500, tag: "Renda Fixa" });
+      await alvoService.novaVigencia();
+      // vigência fechada guarda as tags originais; a aberta recebe cópia
+      const cats = await alvoService.listarCategorias();
+      expect(cats).toHaveLength(1);
+      expect(cats[0].rotulo).toBe("Renda Fixa");
+      expect(cats[0].chave).toBe("renda fixa");
+      expect(cats[0].qtd).toBe(6);
+
+      const r = await alvoService.unificarCategorias(["renda  fixa"], "Renda Fixa BR");
+      expect(r.alvosAtualizados).toBe(3);
+      const abertos = await prisma.alvo.findMany({ where: { vigencia_fim: null } });
+      expect(abertos.every((x) => x.tag === "Renda Fixa BR")).toBe(true);
+      const fechados = await prisma.alvo.findMany({ where: { vigencia_fim: { not: null } } });
+      expect(fechados.some((x) => x.tag === "Renda Fixa BR")).toBe(false);
+    });
+  });
+
+  describe("consequenciaRemocaoAlvo / reativarAlvo", () => {
+    it("informa bloqueio com vínculos e libera sem", async () => {
+      const { a } = await cenarioBase();
+      const c = await alvoService.consequenciaRemocaoAlvo(a.id);
+      expect(c).toMatchObject({ qtdAtivosCsv: 1, qtdManuais: 1, bloqueado: true });
+      expect(c.mensagem).toMatch(/2 ativo/);
+
+      const livre = await alvoService.criarAlvo({ nome: "Livre", percentualAlvoBps: 100 });
+      const c2 = await alvoService.consequenciaRemocaoAlvo(livre.id);
+      expect(c2.bloqueado).toBe(false);
+    });
+
+    it("reativa alvo removido; erro claro para vigência fechada", async () => {
+      const livre = await alvoService.criarAlvo({ nome: "Livre", percentualAlvoBps: 100 });
+      await alvoService.removerAlvo(livre.id);
+      const r = await alvoService.reativarAlvo(livre.id);
+      expect(r.ativo).toBe(true);
+
+      await alvoService.novaVigencia();
+      await expect(alvoService.reativarAlvo(livre.id)).rejects.toThrow(/fechada/);
     });
   });
 });

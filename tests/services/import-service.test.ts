@@ -472,6 +472,30 @@ describe("import-service", () => {
   });
 
   describe("vínculo memorizado entre imports", () => {
+    it("pendência de alvo encerrado e manual pendente entram no conjunto único (qtdPendenciasTotal)", async () => {
+      const encerrado = await prisma.alvo.create({
+        data: {
+          nome: "Velho",
+          percentual_alvo_bps: 10000,
+          vigencia_inicio: new Date("2025-01-01"),
+          vigencia_fim: new Date("2025-06-01"),
+        },
+      });
+      await prisma.ativo_mapeado.create({ data: { chave_export: "ENC1", alvo_id: encerrado.id } });
+      await prisma.posicao_manual.create({
+        data: { chave_manual: "CDB-PEND", instituicao: "X", descricao: "CDB pendente" },
+      });
+      const r = await importService.confirmarImport({
+        arquivos: [arquivoInstituicao("Itaú", [linha({ acao: "ENC1" }), linha({ acao: "NOVO1" })])],
+        mesReferencia: "2026-06",
+      });
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      // Alvo encerrado é pendência (regra única); manual só entra no total.
+      expect(r.pendenciasVinculo.sort()).toEqual(["ENC1", "NOVO1"]);
+      expect(r.qtdPendenciasTotal).toBe(3);
+    });
+
     it("chave já com ativo_mapeado de import anterior não gera pendência de novo", async () => {
       const primeiro = await importService.confirmarImport({
         arquivos: [arquivoInstituicao("Itaú", [linha({ acao: "PRIO3" })])],

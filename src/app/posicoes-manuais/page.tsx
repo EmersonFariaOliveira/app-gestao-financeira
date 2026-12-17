@@ -46,6 +46,7 @@ import {
   type AlvoParaDropdown,
 } from "@/app/actions/vinculos";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import {
   Card,
   CardContent,
@@ -201,6 +202,7 @@ function PosicoesManuaisContent() {
     instituicao: (p) => p.instituicao,
     descricao: (p) => p.descricao,
     nomeAlvo: (p) => p.nomeAlvo ?? "",
+    rotuloStatus: (p) => p.rotuloStatus,
     valorInvestidoCentavos: (p) => p.valorInvestidoCentavos ?? 0,
     valorAtualCentavos: (p) => p.valorAtualCentavos ?? 0,
   });
@@ -584,9 +586,11 @@ function PosicoesManuaisContent() {
         </CardHeader>
         <CardContent>
           {posicoes.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Nenhuma posição manual cadastrada ainda.
-            </p>
+            <EmptyState
+              titulo="Nenhuma posição manual cadastrada ainda"
+              descricao="Cadastre aqui ativos que não vêm no export do MyCapital (imóveis, previdência, etc.)."
+              acao={{ rotulo: "Nova posição manual", onClick: () => setMostrarForm(true) }}
+            />
           ) : (
             <Table>
               <TableHeader>
@@ -616,6 +620,12 @@ function PosicoesManuaisContent() {
                     Alvo
                   </SortableTableHead>
                   <SortableTableHead
+                    sortDirection={posicoesOrdenadas.sortDirectionFor("rotuloStatus")}
+                    onSort={() => posicoesOrdenadas.toggleSort("rotuloStatus")}
+                  >
+                    Status
+                  </SortableTableHead>
+                  <SortableTableHead
                     sortDirection={posicoesOrdenadas.sortDirectionFor("valorInvestidoCentavos")}
                     onSort={() => posicoesOrdenadas.toggleSort("valorInvestidoCentavos")}
                   >
@@ -641,11 +651,19 @@ function PosicoesManuaisContent() {
                       {p.descricao}
                     </TableCell>
                     <TableCell>
-                      {p.nomeAlvo ?? (
-                        <span className="inline-flex items-center gap-1 rounded border border-amber-400/60 bg-amber-400/10 px-1.5 py-0.5 text-xs">
-                          Pendente de vínculo
-                        </span>
-                      )}
+                      {p.nomeAlvo ?? <span className="text-muted-foreground">—</span>}
+                    </TableCell>
+                    <TableCell>
+                      <span
+                        data-testid="status-posicao"
+                        className={
+                          p.status === "PENDENTE"
+                            ? "inline-flex items-center gap-1 rounded border border-amber-400/60 bg-amber-400/10 px-1.5 py-0.5 text-xs"
+                            : "inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-xs"
+                        }
+                      >
+                        {p.rotuloStatus}
+                      </span>
                     </TableCell>
                     <TableCell>
                       {p.valorInvestidoCentavos !== null
