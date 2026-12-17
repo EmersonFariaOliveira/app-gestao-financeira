@@ -24,11 +24,15 @@
  * (qualquer registro, em qualquer estado). Decisão documentada aqui conforme
  * pedido da task T052.
  */
+import { revalidatePath } from "next/cache";
+
 import {
   editarDividendo as editarDividendoService,
   excluirDividendo as excluirDividendoService,
   lancarDividendo as lancarDividendoService,
   listarDividendos as listarDividendosService,
+  restaurarDividendo as restaurarDividendoService,
+  type DividendoSnapshot,
   type DividendoDto,
   type EditarDividendoInput,
   type LancarDividendoInput,
@@ -40,6 +44,11 @@ import { listarVinculos as listarVinculosAction } from "@/app/actions/vinculos";
 export type ActionResult<T> =
   | { ok: true; data: T }
   | { ok: false; erro: string; detalhes?: unknown };
+
+function revalidarDividendos(): void {
+  revalidatePath("/dividendos");
+  revalidatePath("/", "layout");
+}
 
 /** Mensagens de erro do serviço já são amigáveis (pt-BR) — apenas evita vazar stack trace de exceções não previstas. */
 function mensagemDeErro(erro: unknown): string {
@@ -78,6 +87,7 @@ export async function lancarDividendo(
 
   try {
     const data = await lancarDividendoService(input);
+    revalidarDividendos();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
@@ -99,6 +109,7 @@ export async function editarDividendo(
 
   try {
     const data = await editarDividendoService(input);
+    revalidarDividendos();
     return { ok: true, data };
   } catch (erro) {
     // Recusa de dividendo já utilizado (aporte_id != null) vira mensagem
@@ -109,14 +120,28 @@ export async function editarDividendo(
 
 export async function excluirDividendo(
   input: { id: string },
-): Promise<ActionResult<null>> {
+): Promise<ActionResult<{ snapshot: DividendoSnapshot }>> {
   if (typeof input?.id !== "string" || !input.id.trim()) {
     return { ok: false, erro: "id é obrigatório." };
   }
 
   try {
-    await excluirDividendoService(input.id);
-    return { ok: true, data: null };
+    const snapshot = await excluirDividendoService(input.id);
+    revalidarDividendos();
+    return { ok: true, data: { snapshot } };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Desfaz `excluirDividendo` (toast "Desfazer"): recria o lançamento disponível. */
+export async function restaurarDividendo(
+  snapshot: DividendoSnapshot,
+): Promise<ActionResult<DividendoDto>> {
+  try {
+    const data = await restaurarDividendoService(snapshot);
+    revalidarDividendos();
+    return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
   }

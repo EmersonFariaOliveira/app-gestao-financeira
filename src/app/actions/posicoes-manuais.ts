@@ -21,6 +21,8 @@
  * `listarPosicoesManuaisEAjustes` (User Story 3, T019, com carry-forward de
  * revisão de import) NÃO faz parte desta task — fica para a fase 5.
  */
+import { revalidatePath } from "next/cache";
+
 import {
   atualizarValoresPosicaoManual as atualizarValoresPosicaoManualService,
   criarOuAtualizarAjuste as criarOuAtualizarAjusteService,
@@ -45,6 +47,14 @@ import {
   type VincularPosicaoManualInput,
   type VinculoPosicaoManualAtualizado,
 } from "@/services/posicao-manual-service";
+
+/** Posições manuais mexem em status/totais de várias telas: revalida a própria, o painel e o layout (feature 004). */
+function revalidarTelas(): void {
+  revalidatePath("/posicoes-manuais");
+  revalidatePath("/vinculos");
+  revalidatePath("/");
+  revalidatePath("/", "layout");
+}
 
 export type ActionResult<T> =
   | { ok: true; data: T }
@@ -103,6 +113,7 @@ export async function criarPosicaoManual(
       valorInvestidoCentavos: input.valorInvestidoCentavos,
       valorAtualCentavos: input.valorAtualCentavos,
     });
+    revalidarTelas();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
@@ -124,6 +135,7 @@ export async function editarPosicaoManual(
 
   try {
     const data = await editarPosicaoManualService(input);
+    revalidarTelas();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
@@ -139,6 +151,7 @@ export async function encerrarPosicaoManual(
 
   try {
     const data = await encerrarPosicaoManualService(input);
+    revalidarTelas();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
@@ -185,6 +198,7 @@ export async function criarOuAtualizarAjuste(
       chaveExport: input.chaveExport.trim(),
       valorInvestidoCentavosCorrigido: input.valorInvestidoCentavosCorrigido,
     });
+    revalidarTelas();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
@@ -259,6 +273,7 @@ export async function vincularPosicaoManual(
 
   try {
     const data = await vincularPosicaoManualService(input);
+    revalidarTelas();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
@@ -284,6 +299,7 @@ export async function atualizarValoresPosicaoManual(
 
   try {
     const data = await atualizarValoresPosicaoManualService(input);
+    revalidarTelas();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };

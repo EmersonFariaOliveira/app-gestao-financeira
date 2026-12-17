@@ -61,6 +61,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { EmptyState } from "@/components/ui/empty-state";
 import { TagBadge } from "@/components/ui/tag-badge";
 import { CHART_COLORS } from "@/components/charts/chart-colors";
 import { ordenarLinhas, useSortableRows } from "@/hooks/use-sortable-rows";
@@ -459,11 +460,14 @@ function CardConsolidado({ dados }: { dados: RendimentoOutput }) {
       <Card>
         <CardHeader>
           <CardTitle>Rendimento consolidado</CardTitle>
-          <CardDescription>
-            Nenhum import confirmado ainda — importe os CSVs do mês para começar a
-            acompanhar o rendimento da carteira.
-          </CardDescription>
         </CardHeader>
+        <CardContent>
+          <EmptyState
+            titulo="Nenhum import confirmado ainda"
+            descricao="Importe os CSVs do mês para começar a acompanhar o rendimento da carteira."
+            acao={{ rotulo: "Ir para Import", href: "/import" }}
+          />
+        </CardContent>
       </Card>
     );
   }
@@ -489,7 +493,7 @@ function CardConsolidado({ dados }: { dados: RendimentoOutput }) {
           <p className="text-xs text-muted-foreground">
             Nota: ainda não há período anterior para comparação — os dois números acima
             coincidem porque ambos vêm da única sessão de import disponível (o rendimento
-            acumulado desde o início e o rendimento "no período selecionado" são, neste caso,
+            acumulado desde o início e o rendimento &quot;no período selecionado&quot; são, neste caso,
             o mesmo cálculo).
           </p>
         )}
