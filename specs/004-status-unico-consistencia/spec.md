@@ -254,15 +254,16 @@ Na Carteira alvo, o usuário vê a lista de vigências (nome opcional, data de i
 - **FR-030**: O resultado do cálculo MUST mostrar, por alvo e por categoria, % atual, valor sugerido e % projetado depois do aporte.
 - **FR-031**: O valor total MUST ser ajustável por controle deslizante sincronizado ao campo numérico, recalculando a distribuição com as regras do motor a cada mudança, sem registrar nada.
 - **FR-032**: O usuário MUST conseguir salvar uma simulação com nome; a simulação guarda sessão de origem, data, parâmetros (valor, mínimo, dividendos/troco incluídos, ajustes do usuário) e o resultado calculado, em centavos.
-- **FR-033**: Simulações salvas MUST poder ser listadas, reabertas (exibindo os números gravados) e excluídas; MUST NOT ser tratadas como aporte executado nem afetar dividendos, troco, incrementos de valor investido ou posições.
+- **FR-033**: Simulações salvas MUST poder ser listadas, reabertas (exibindo os números gravados) e excluídas; MUST NOT ser tratadas como aporte executado nem afetar dividendos, troco, incrementos de valor investido ou posições. O usuário MUST conseguir comparar duas simulações salvas lado a lado (por alvo: valor sugerido e % depois em cada uma, e a diferença).
 - **FR-034**: O usuário MUST conseguir exportar a lista de compras (alvo, ativo quando o alvo tem um único ativo elegível, valor em R$, cotas quando houver arredondamento por lote, total) como texto copiável e como arquivo CSV.
 
 **Pacote rápido (US8)**
 
 - **FR-035**: O menu MUST ser agrupado em Carteira, Dados e Configuração.
-- **FR-036**: A categoria do alvo MUST ser escolhida entre as existentes ou criada explicitamente; nomes equivalentes (maiúsculas, acentos, espaços nas pontas) MUST ser tratados como a mesma categoria; cada categoria MUST ter cor consistente em todas as telas.
+- **FR-036**: A categoria do alvo MUST ser escolhida entre as existentes ou criada explicitamente; nomes equivalentes (maiúsculas, acentos, espaços nas pontas) MUST ser tratados como a mesma categoria; cada categoria MUST ter cor e ícone consistentes em todas as telas (derivados de forma estável do rótulo canônico, sem cadastro extra).
 - **FR-037**: Telas sem dados MUST oferecer o botão da próxima ação.
 - **FR-038**: Remoção de alvo, de vínculo, de dividendo e de simulação salva MUST explicar a consequência antes de confirmar; exclusão de dividendo MUST passar a pedir confirmação.
+- **FR-039a**: Toda mudança de estado de vínculo, inclusive individual (vincular a alvo, fora, reserva, ignorar — CSV ou posição manual), MUST oferecer "Desfazer" no aviso de sucesso.
 - **FR-039**: Após uma remoção, o aviso de sucesso MUST oferecer "Desfazer", que restaura o estado anterior por completo ou falha com mensagem clara, nunca parcialmente.
 
 **Vigências, acessibilidade e telas menores (US9)**
@@ -309,7 +310,7 @@ Na Carteira alvo, o usuário vê a lista de vigências (nome opcional, data de i
 - Feature única com 9 histórias na ordem de prioridade do documento; cada história pode ser entregue isoladamente, e a implementação segue essa ordem.
 - "Reserva" no documento é a **reserva de emergência** já existente no modelo (feature 003); "Ignorado (substituído por posição manual)" é o quinto estado, existente, mantido.
 - "Categoria" no documento é a **tag** do alvo, já existente; passa a ser padronizada (seleção + criação explícita), sem migração destrutiva dos valores atuais — tags existentes que só diferem por maiúsculas/acentos/espaços são tratadas como a mesma na exibição e oferecidas para unificação.
-- Cor e ícone de categoria: cor derivada de forma estável do nome normalizado, de uma paleta fixa com contraste adequado nos dois temas; ícone opcional fica fora (só cor), para não exigir cadastro extra.
+- Cor e ícone de categoria: ambos derivados de forma estável do rótulo canônico (paleta fixa com contraste adequado nos dois temas + conjunto fixo de ícones), sem cadastro extra.
 - A tolerância da soma dos alvos continua a atual; a banda de tolerância continua a configurada (padrão 1,5 p.p.).
 - Filtros de Vínculos e preferência do checklist recolhido ficam guardados no navegador (preferência de interface, não dado de negócio).
 - O "Desfazer" do aviso de sucesso vale por alguns segundos (padrão ~8 s) e só para a última ação; não há histórico de desfazer.

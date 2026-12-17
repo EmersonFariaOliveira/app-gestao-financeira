@@ -140,6 +140,13 @@
 
 ---
 
+## Phase 13: Lacunas do documento (follow-up)
+
+- [X] T047 [US6] [arquiteto-dados] `vincularAtivo` e `vincularPosicaoManual` (e demais mudanças individuais de estado) retornam `snapshot` compatível com `restaurarEstadoVinculo` em `src/services/mapeamento-service.ts` / `src/services/posicao-manual-service.ts` (FR-039a) + testes
+- [X] T048 [US6] [desenvolvedor-ui] Toast "Desfazer" em toda mudança individual de vínculo em `src/app/vinculos/page.tsx` (CSV e manual) usando o snapshot de T047
+- [X] T049 [US7] [desenvolvedor-ui] Comparar duas simulações salvas lado a lado em `src/components/aporte/simulacoes-salvas.tsx` (FR-033)
+- [X] T050 [US8] [desenvolvedor-ui] Ícone estável por categoria (derivado do rótulo canônico, como `corParaTag`) em `src/components/ui/tag-badge.tsx` e `src/components/ui/categoria-select.tsx` (FR-036)
+
 ## Dependencies
 
 - Setup → Foundational → US1 → (US2 → US3) → US4. US2 depende do status único; US3 depende de US2 (avisos no checklist).
