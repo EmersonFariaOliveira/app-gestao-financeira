@@ -63,7 +63,8 @@
   --muted-foreground: oklch(0.48 0.02 255);
   --accent: oklch(0.91 0.024 255);
   --accent-foreground: oklch(0.24 0.02 255);
-  --destructive: oklch(0.577 0.245 27.325);
+  /* WCAG AA (T043/FR-042): 0.577 dava ~4,50:1 sobre o fundo (limítrofe, pior sobre tints /10); 0.53 garante >= 4,5:1 com folga. Escuro: >= 6:1 (ok). muted-foreground: >= 5,6:1 nos dois temas (ok). */
+  --destructive: oklch(0.53 0.235 27.325);
   --border: oklch(0.87 0.016 255);
   --input: oklch(0.87 0.016 255);
   --ring: oklch(0.62 0.07 255);

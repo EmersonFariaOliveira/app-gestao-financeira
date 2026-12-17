@@ -17,23 +17,65 @@ import {
 
 import { cn } from "@/lib/utils";
 
+export type NavBadges = {
+  vinculos: number;
+  posicoesManuais: number;
+  alvos: number;
+};
+
 type NavItem = {
   href: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  badge?: keyof NavBadges;
+  /** Texto do aria-label do contador, dado o número. */
+  badgeRotulo?: (n: number) => string;
 };
 
-const NAV_ITEMS: NavItem[] = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/import", label: "Import mensal", icon: Upload },
-  { href: "/vinculos", label: "Vínculos", icon: Link2 },
-  { href: "/posicoes-manuais", label: "Posições manuais", icon: Wallet },
-  { href: "/alvos", label: "Carteira alvo", icon: Target },
-  { href: "/aporte", label: "Aporte", icon: Calculator },
-  { href: "/dividendos", label: "Dividendos", icon: Coins },
-  { href: "/historico", label: "Histórico", icon: History },
-  { href: "/rendimento", label: "Rendimento", icon: TrendingUp },
-  { href: "/configuracoes", label: "Configurações", icon: Settings },
+const pendencias = (n: number) => `${n} ${n === 1 ? "pendência" : "pendências"}`;
+
+export const NAV_GROUPS: { titulo: string; itens: NavItem[] }[] = [
+  {
+    titulo: "Carteira",
+    itens: [
+      { href: "/", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/aporte", label: "Aporte", icon: Calculator },
+      {
+        href: "/alvos",
+        label: "Carteira alvo",
+        icon: Target,
+        badge: "alvos",
+        badgeRotulo: (n) => `${n} ${n === 1 ? "alerta" : "alertas"} na carteira alvo`,
+      },
+      { href: "/rendimento", label: "Rendimento", icon: TrendingUp },
+      { href: "/historico", label: "Histórico", icon: History },
+    ],
+  },
+  {
+    titulo: "Dados",
+    itens: [
+      { href: "/import", label: "Import mensal", icon: Upload },
+      {
+        href: "/vinculos",
+        label: "Vínculos",
+        icon: Link2,
+        badge: "vinculos",
+        badgeRotulo: pendencias,
+      },
+      {
+        href: "/posicoes-manuais",
+        label: "Posições manuais",
+        icon: Wallet,
+        badge: "posicoesManuais",
+        badgeRotulo: pendencias,
+      },
+      { href: "/dividendos", label: "Dividendos", icon: Coins },
+    ],
+  },
+  {
+    titulo: "Configuração",
+    itens: [{ href: "/configuracoes", label: "Configurações", icon: Settings }],
+  },
 ];
 
 /**
@@ -45,7 +87,7 @@ function isActive(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
-export function SidebarNav() {
+export function SidebarNav({ badges }: { badges?: NavBadges }) {
   const pathname = usePathname();
 
   return (
@@ -58,28 +100,46 @@ export function SidebarNav() {
           Gestão de Aportes
         </span>
       </div>
-      <ul className="flex flex-1 flex-col gap-1">
-        {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
-          const active = isActive(pathname, href);
-          return (
-            <li key={href}>
-              <Link
-                href={href}
-                aria-current={active ? "page" : undefined}
-                className={cn(
-                  "flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                  active
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                )}
-              >
-                <Icon className="size-4 shrink-0" />
-                <span>{label}</span>
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
+      {NAV_GROUPS.map((grupo) => (
+        <div key={grupo.titulo} role="group" aria-label={grupo.titulo} className="mb-2">
+          <p className="px-3 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            {grupo.titulo}
+          </p>
+          <ul className="flex flex-col gap-1">
+            {grupo.itens.map(({ href, label, icon: Icon, badge, badgeRotulo }) => {
+              const active = isActive(pathname, href);
+              const n = badge && badges ? badges[badge] : 0;
+              return (
+                <li key={href}>
+                  <Link
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50",
+                      active
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                    )}
+                  >
+                    <Icon className="size-4 shrink-0" />
+                    <span>{label}</span>
+                    {n > 0 && (
+                      <span
+                        role="status"
+                        data-slot="nav-badge"
+                        aria-label={badgeRotulo ? badgeRotulo(n) : String(n)}
+                        className="ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-destructive px-1.5 text-xs font-semibold text-white"
+                      >
+                        <span aria-hidden>{badge === "alvos" ? "!" : n}</span>
+                      </span>
+                    )}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
     </nav>
   );
 }
