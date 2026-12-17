@@ -27,6 +27,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { TagBadge } from "@/components/ui/tag-badge";
+import { Ajuda } from "@/components/rendimento/ajuda";
 import { CelulaRendimento, CelulaValorAbsoluto } from "@/components/rendimento/celulas";
 import { ordenarLinhas, useSortableRows } from "@/hooks/use-sortable-rows";
 import type { SortDirection } from "@/hooks/use-sortable-rows";
@@ -37,6 +38,16 @@ import { cn } from "@/lib/utils";
 const COL_ROTULO = "w-64 min-w-48";
 const COL_VALOR_ABSOLUTO = "hidden w-32 min-w-28 md:table-cell";
 const COL_RENDIMENTO = "w-56 min-w-40";
+
+/** Ajuda do cabeçalho "Rendimento no período" (mesma nota nas duas tabelas). */
+function AjudaRendimentoNoPeriodo() {
+  return (
+    <Ajuda rotulo="Rendimento no período" ancora="container">
+      Considera só os ativos presentes no início e no fim do período. Ativos comprados ou vendidos no meio ficam de
+      fora — por isso este valor pode não bater com a diferença entre o rendimento total no fim e no início.
+    </Ajuda>
+  );
+}
 
 function Traco() {
   return <span className="text-muted-foreground">—</span>;
@@ -74,6 +85,7 @@ export function TabelaRendimentoPorAtivo({ itens }: { itens: RendimentoAtivoFora
             className={cn(COL_RENDIMENTO, "text-right")}
             sortDirection={ordenados.sortDirectionFor("rendimentoCentavos")}
             onSort={() => ordenados.toggleSort("rendimentoCentavos")}
+            ajuda={<AjudaRendimentoNoPeriodo />}
           >
             Rendimento no período
           </SortableTableHead>
@@ -182,6 +194,7 @@ export function TabelaTagsEAlvos({
             className={cn(COL_RENDIMENTO, "text-right")}
             sortDirection={grupos.sortDirectionFor("rendimentoCentavos")}
             onSort={() => grupos.toggleSort("rendimentoCentavos")}
+            ajuda={<AjudaRendimentoNoPeriodo />}
           >
             Rendimento no período
           </SortableTableHead>

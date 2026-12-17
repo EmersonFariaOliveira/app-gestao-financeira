@@ -262,6 +262,17 @@ describe("RendimentoPage — 'Ativos fora da carteira alvo' e 'Pendentes de vín
     expect(within(linhas[1]).getByText("FORA-MENOR")).toBeTruthy();
   });
 
+  it("cabeçalho 'Rendimento no período' tem ajuda com a nota sobre ativos comprados/vendidos no meio do período", async () => {
+    await renderPagina();
+    abrirAba(ABA_OUTROS);
+
+    const tabela = screen.getByText("FORA-MAIOR").closest("table")!;
+    fireEvent.click(within(tabela).getByRole("button", { name: "Ajuda sobre Rendimento no período" }));
+    expect(within(tabela).getByRole("tooltip").textContent).toContain(
+      "Ativos comprados ou vendidos no meio ficam de fora",
+    );
+  });
+
   it("clicar no cabeçalho 'Rendimento no período' inverte a ordem (ascendente: menor ganho primeiro)", async () => {
     await renderPagina();
     abrirAba(ABA_OUTROS);
