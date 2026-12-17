@@ -55,11 +55,23 @@ import {
   vincularPosicaoManual,
 } from "@/app/actions/posicoes-manuais";
 import {
+  confirmarSugestoes,
+  desfazerIgnorar,
   listarAlvosParaDropdown,
   listarVinculos,
+  marcarEmLote,
+  restaurarEstadoVinculo,
   vincularAtivo,
   type AlvoParaDropdown,
 } from "@/app/actions/vinculos";
+import {
+  BarraAcoesEmLote,
+  DialogConfirmarLote,
+  ROTULO_ESTADO_LOTE,
+  type EstadoLote,
+} from "@/components/vinculos/acoes-em-lote";
+import { FiltrosVinculos, useFiltrosVinculos } from "@/components/vinculos/filtros-vinculos";
+import { SugestaoVinculoBox } from "@/components/vinculos/sugestao-vinculo";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -81,7 +93,11 @@ import {
 } from "@/components/ui/table";
 import { formatBps, formatCentavosParaReais, parseDecimalParaCentavos } from "@/core/money";
 import { useSortableRows } from "@/hooks/use-sortable-rows";
-import type { ListarVinculosOutput, VincularAtivoInput } from "@/services/mapeamento-service";
+import type {
+  ListarVinculosOutput,
+  SnapshotEstadoVinculo,
+  VincularAtivoInput,
+} from "@/services/mapeamento-service";
 import type {
   ListarPosicoesManuaisParaVinculoOutput,
   VincularPosicaoManualInput,
@@ -103,6 +119,43 @@ function BadgeManual() {
   return (
     <span className="ml-1 inline-flex items-center rounded border border-sky-400/60 bg-sky-400/10 px-1 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sky-700 dark:text-sky-300">
       Manual
+    </span>
+  );
+}
+
+/** Duração do toast com "Desfazer" (spec US8). */
+const DURACAO_TOAST_DESFAZER_MS = 8000;
+
+/** Checkbox nativo de seleção para ações em lote. */
+function CheckboxSelecao({
+  rotulo,
+  marcado,
+  onChange,
+}: {
+  rotulo: string;
+  marcado: boolean;
+  onChange: (marcado: boolean) => void;
+}) {
+  return (
+    <input
+      type="checkbox"
+      aria-label={`Selecionar ${rotulo}`}
+      className="size-4 align-middle"
+      checked={marcado}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+  );
+}
+
+/** Rótulo do status único vindo do serviço (nunca derivado aqui). */
+function BadgeStatus({ rotulo }: { rotulo: string | undefined }) {
+  if (!rotulo) return null;
+  return (
+    <span
+      data-testid="status-ativo"
+      className="ml-1 inline-flex items-center rounded border border-border px-1 py-0.5 text-[10px] text-muted-foreground"
+    >
+      {rotulo}
     </span>
   );
 }
@@ -138,6 +191,8 @@ interface LinhaSemAlvo {
   origem: Origem;
   rotulo: string;
   valorAtualCentavos: number | null;
+  /** Rótulo do status único (vem do serviço). */
+  rotuloStatus?: string;
 }
 
 interface LinhaVinculada extends LinhaSemAlvo {
@@ -158,6 +213,12 @@ export default function VinculosPage() {
 
   // Formulários de reatribuição das linhas já resolvidas (vinculados/fora).
   const [reatribuirAlvoId, setReatribuirAlvoId] = useState<Record<string, string>>({});
+
+  // Filtros (estado + busca) persistidos; seleção para ações em lote.
+  const filtros = useFiltrosVinculos();
+  const [selecionados, setSelecionados] = useState<Set<string>>(new Set());
+  const [loteEstado, setLoteEstado] = useState<EstadoLote | null>(null);
+  const [processandoLote, setProcessandoLote] = useState(false);
 
   const carregar = useCallback(async () => {
     const [respVinculos, respAlvos, respPosicoesManuais] = await Promise.all([
@@ -207,6 +268,10 @@ export default function VinculosPage() {
         const key = chaveCsv(f.chaveExport);
         if (!novo[key]) novo[key] = respAlvos.data[0]?.id ?? "";
       }
+      for (const f of respVinculos.data.pendentesForaDoImport ?? []) {
+        const key = chaveCsv(f.chaveExport);
+        if (!novo[key]) novo[key] = respAlvos.data[0]?.id ?? "";
+      }
       for (const r of respVinculos.data.reservaEmergencia) {
         const key = chaveCsv(r.chaveExport);
         if (!novo[key]) novo[key] = respAlvos.data[0]?.id ?? "";
@@ -231,6 +296,117 @@ export default function VinculosPage() {
   useEffect(() => {
     void carregar();
   }, [carregar]);
+
+  /** Toast de sucesso com "Desfazer" (8 s) que restaura o snapshot do serviço. */
+  function toastComDesfazer(mensagem: string, snapshot: SnapshotEstadoVinculo[] | undefined) {
+    if (!snapshot || snapshot.length === 0) {
+      toast.success(mensagem);
+      return;
+    }
+    toast.success(mensagem, {
+      duration: DURACAO_TOAST_DESFAZER_MS,
+      action: {
+        label: "Desfazer",
+        onClick: () => {
+          void (async () => {
+            const resp = await restaurarEstadoVinculo(snapshot);
+            if (!resp.ok) {
+              toast.error(resp.erro);
+            } else {
+              toast.success("Alteração desfeita.");
+            }
+            await carregar();
+          })();
+        },
+      },
+    });
+  }
+
+  async function handleConfirmarSugestoes(chaves: string[]) {
+    if (chaves.length === 0) return;
+    setSalvandoChave(chaves.length === 1 ? chaveCsv(chaves[0]) : "sugestoes");
+    try {
+      const resp = await confirmarSugestoes(chaves);
+      if (!resp.ok) {
+        toast.error(resp.erro);
+        return;
+      }
+      const { aplicadas, ignoradas, snapshot } = resp.data;
+      if (ignoradas.length > 0) {
+        toast.warning(
+          `${ignoradas.length} sugestão(ões) não aplicada(s): ${ignoradas
+            .map((i) => `${i.chave} (${i.motivo})`)
+            .join("; ")}`,
+        );
+      }
+      if (aplicadas.length > 0) {
+        toastComDesfazer(
+          aplicadas.length === 1
+            ? `"${aplicadas[0].chave}" vinculado a ${aplicadas[0].alvoNome}.`
+            : `${aplicadas.length} sugestões confirmadas.`,
+          snapshot,
+        );
+      }
+      await carregar();
+    } finally {
+      setSalvandoChave(null);
+    }
+  }
+
+  function handleTrocarSugestao(key: string, alvoId: string) {
+    atualizarFormPendente(key, { modo: "existente", alvoId });
+    document.getElementById(`alvo-${key}`)?.focus();
+  }
+
+  async function handleDesfazerIgnorar(chaveExport: string) {
+    const key = chaveCsv(chaveExport);
+    setSalvandoChave(key);
+    try {
+      const resp = await desfazerIgnorar(chaveExport);
+      if (!resp.ok) {
+        toast.error(resp.erro);
+        return;
+      }
+      toastComDesfazer(`"${chaveExport}" voltou a pendente de vínculo.`, resp.data.snapshot);
+      await carregar();
+    } finally {
+      setSalvandoChave(null);
+    }
+  }
+
+  function alternarSelecao(key: string, marcado: boolean) {
+    setSelecionados((prev) => {
+      const novo = new Set(prev);
+      if (marcado) novo.add(key);
+      else novo.delete(key);
+      return novo;
+    });
+  }
+
+  async function handleConfirmarLote() {
+    if (!loteEstado) return;
+    const chaves = [...selecionados]
+      .map((k) => registroLinhas.get(k))
+      .filter((r): r is { chave: string; origem: "CSV" | "MANUAL"; rotulo: string } => !!r)
+      .map((r) => ({ chave: r.chave, origem: r.origem }));
+    setProcessandoLote(true);
+    try {
+      const resp = await marcarEmLote({ chaves, estado: loteEstado });
+      if (!resp.ok) {
+        toast.error(resp.erro);
+        return;
+      }
+      toastComDesfazer(
+        `${resp.data.afetados} ativo(s) marcado(s) como ${ROTULO_ESTADO_LOTE[loteEstado].toLowerCase()}.`,
+        resp.data.snapshot,
+      );
+      setSelecionados(new Set());
+      setLoteEstado(null);
+      await carregar();
+    } finally {
+      setProcessandoLote(false);
+    }
+  }
 
   function atualizarFormPendente(key: string, patch: Partial<FormPendente>) {
     setFormsPendentes((prev) => ({
@@ -258,7 +434,7 @@ export default function VinculosPage() {
             : `"${chaveExport}" marcado como ignorado.`,
         );
       } else {
-        toast.success(`"${chaveExport}" vinculado com sucesso.`);
+        toastComDesfazer(`"${chaveExport}" vinculado com sucesso.`, resp.data.snapshot);
       }
       await carregar();
     } finally {
@@ -436,6 +612,7 @@ export default function VinculosPage() {
       key: chaveCsv(v.chaveExport),
       rawId: v.chaveExport,
       origem: "csv" as const,
+      rotuloStatus: vinculos?.statusPorChave[v.chaveExport]?.rotuloStatus,
       rotulo: v.chaveExport,
       alvoId: v.alvoId,
       nomeAlvo: v.nomeAlvo,
@@ -445,6 +622,7 @@ export default function VinculosPage() {
       key: chaveManualKey(p.posicaoManualId),
       rawId: p.posicaoManualId,
       origem: "manual" as const,
+      rotuloStatus: p.rotuloStatus,
       rotulo: p.chaveManual,
       alvoId: p.alvoId ?? "",
       nomeAlvo: p.nomeAlvo ?? "",
@@ -456,6 +634,7 @@ export default function VinculosPage() {
       key: chaveCsv(f.chaveExport),
       rawId: f.chaveExport,
       origem: "csv" as const,
+      rotuloStatus: vinculos?.statusPorChave[f.chaveExport]?.rotuloStatus,
       rotulo: f.chaveExport,
       valorAtualCentavos: f.valorAtualCentavos,
     })),
@@ -463,6 +642,7 @@ export default function VinculosPage() {
       key: chaveManualKey(p.posicaoManualId),
       rawId: p.posicaoManualId,
       origem: "manual" as const,
+      rotuloStatus: p.rotuloStatus,
       rotulo: p.chaveManual,
       valorAtualCentavos: p.valorAtualCentavos,
     })),
@@ -472,6 +652,7 @@ export default function VinculosPage() {
       key: chaveCsv(r.chaveExport),
       rawId: r.chaveExport,
       origem: "csv" as const,
+      rotuloStatus: vinculos?.statusPorChave[r.chaveExport]?.rotuloStatus,
       rotulo: r.chaveExport,
       valorAtualCentavos: r.valorAtualCentavos,
     })),
@@ -479,25 +660,56 @@ export default function VinculosPage() {
       key: chaveManualKey(p.posicaoManualId),
       rawId: p.posicaoManualId,
       origem: "manual" as const,
+      rotuloStatus: p.rotuloStatus,
       rotulo: p.chaveManual,
       valorAtualCentavos: p.valorAtualCentavos,
     })),
   ];
 
-  const vinculadosOrdenados = useSortableRows(linhasVinculadas, {
+  // Registro de TODAS as linhas selecionáveis (chave de seleção → chave/origem para o serviço).
+  const registroLinhas = new Map<
+    string,
+    { chave: string; origem: "CSV" | "MANUAL"; rotulo: string }
+  >();
+  for (const p of vinculos?.pendentes ?? [])
+    registroLinhas.set(chaveCsv(p.chaveExport), { chave: p.chaveExport, origem: "CSV", rotulo: p.chaveExport });
+  for (const p of posicoesManuais?.pendentes ?? [])
+    registroLinhas.set(chaveManualKey(p.posicaoManualId), { chave: p.chaveManual, origem: "MANUAL", rotulo: p.chaveManual });
+  for (const l of [...linhasVinculadas, ...linhasForaDaCarteira, ...linhasReservaEmergencia])
+    registroLinhas.set(l.key, {
+      chave: l.rotulo,
+      origem: l.origem === "csv" ? "CSV" : "MANUAL",
+      rotulo: l.rotulo,
+    });
+
+  // Busca por texto (estado do filtro é aplicado na visibilidade das seções).
+  const termo = filtros.busca.trim().toLowerCase();
+  const casaBusca = (...textos: (string | null | undefined)[]) =>
+    termo === "" || textos.some((t) => (t ?? "").toLowerCase().includes(termo));
+
+  const vinculadosOrdenados = useSortableRows(
+    linhasVinculadas.filter((l) => casaBusca(l.rotulo, l.nomeAlvo)),
+    {
     rotulo: (v) => v.rotulo,
     valorAtualCentavos: (v) => v.valorAtualCentavos ?? -1,
     nomeAlvo: (v) => v.nomeAlvo,
-  });
-  const foraDaCarteiraOrdenados = useSortableRows(linhasForaDaCarteira, {
-    rotulo: (f) => f.rotulo,
-    valorAtualCentavos: (f) => f.valorAtualCentavos ?? -1,
-  });
-  const reservaEmergenciaOrdenados = useSortableRows(linhasReservaEmergencia, {
-    rotulo: (r) => r.rotulo,
-    valorAtualCentavos: (r) => r.valorAtualCentavos ?? -1,
-  });
-  const ignoradosOrdenados = useSortableRows(vinculos?.ignorados ?? [], {
+    },
+  );
+  const foraDaCarteiraOrdenados = useSortableRows(
+    linhasForaDaCarteira.filter((l) => casaBusca(l.rotulo)),
+    {
+      rotulo: (f) => f.rotulo,
+      valorAtualCentavos: (f) => f.valorAtualCentavos ?? -1,
+    },
+  );
+  const reservaEmergenciaOrdenados = useSortableRows(
+    linhasReservaEmergencia.filter((l) => casaBusca(l.rotulo)),
+    {
+      rotulo: (r) => r.rotulo,
+      valorAtualCentavos: (r) => r.valorAtualCentavos ?? -1,
+    },
+  );
+  const ignoradosOrdenados = useSortableRows((vinculos?.ignorados ?? []).filter((i) => casaBusca(i.chaveExport, i.nomeAlvo)), {
     chaveExport: (i) => i.chaveExport,
     valorAtualCentavos: (i) => i.valorAtualCentavos,
     nomeAlvo: (i) => i.nomeAlvo ?? "",
@@ -526,14 +738,51 @@ export default function VinculosPage() {
     );
   }
 
-  const { pendentes, ignorados } = vinculos;
-  const pendentesManuais = posicoesManuais.pendentes;
-  const totalPendentes = pendentes.length + pendentesManuais.length;
+  const { ignorados, statusPorChave, sugestoes } = vinculos;
+  const pendentes = vinculos.pendentes.filter((p) => casaBusca(p.chaveExport));
+  const pendentesManuais = posicoesManuais.pendentes.filter((p) =>
+    casaBusca(p.chaveManual, p.descricao, p.instituicao),
+  );
+  const totalPendentes = vinculos.pendentes.length + posicoesManuais.pendentes.length;
+  const totalPendentesVisiveis = pendentes.length + pendentesManuais.length;
+  const mostra = (estado: string) => filtros.estado === "todos" || filtros.estado === estado;
+  // Fora do import vigente: NÃO contam como pendência (não entram em totalPendentes
+  // nem no filtro "pendentes"); aparecem em "todos" ou no filtro próprio.
+  const pendentesForaDoImport = (vinculos.pendentesForaDoImport ?? []).filter((p) =>
+    casaBusca(p.chaveExport),
+  );
+  const chavesComSugestao = pendentes
+    .map((p) => p.chaveExport)
+    .filter((c) => sugestoes[c] !== undefined);
+  const rotulosLote = [...selecionados]
+    .map((k) => registroLinhas.get(k)?.rotulo)
+    .filter((r): r is string => !!r);
 
   return (
     <div className="flex flex-col gap-6">
       <Cabecalho />
 
+      <FiltrosVinculos
+        estado={filtros.estado}
+        onEstado={filtros.setEstado}
+        busca={filtros.busca}
+        onBusca={filtros.setBusca}
+      />
+
+      <BarraAcoesEmLote
+        quantidade={selecionados.size}
+        onEscolher={setLoteEstado}
+        onLimpar={() => setSelecionados(new Set())}
+      />
+      <DialogConfirmarLote
+        estado={loteEstado}
+        rotulos={rotulosLote}
+        processando={processandoLote}
+        onConfirmar={() => void handleConfirmarLote()}
+        onCancelar={() => setLoteEstado(null)}
+      />
+
+      {mostra("pendentes") && (
       <Card className={totalPendentes > 0 ? "border-amber-400/60" : undefined}>
         <CardHeader>
           <CardTitle>
@@ -547,6 +796,21 @@ export default function VinculosPage() {
         </CardHeader>
         {totalPendentes > 0 && (
           <CardContent className="flex flex-col gap-4">
+            {chavesComSugestao.length > 0 && (
+              <div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={salvandoChave !== null}
+                  onClick={() => void handleConfirmarSugestoes(chavesComSugestao)}
+                >
+                  Confirmar todas as sugestões ({chavesComSugestao.length})
+                </Button>
+              </div>
+            )}
+            {totalPendentesVisiveis === 0 && (
+              <p className="text-sm text-muted-foreground">Nenhum pendente corresponde à busca.</p>
+            )}
             {pendentes.map((pendente) => {
               const key = chaveCsv(pendente.chaveExport);
               const form = formsPendentes[key] ?? formInicial(alvos);
@@ -557,11 +821,28 @@ export default function VinculosPage() {
                   className="flex flex-col gap-3 rounded-lg border border-amber-400/40 bg-amber-400/5 p-3"
                 >
                   <p className="font-medium">
-                    {pendente.chaveExport}{" "}
+                    <CheckboxSelecao
+                      rotulo={pendente.chaveExport}
+                      marcado={selecionados.has(key)}
+                      onChange={(m) => alternarSelecao(key, m)}
+                    />{" "}
+                    {pendente.chaveExport}
+                    <BadgeStatus rotulo={statusPorChave[pendente.chaveExport]?.rotuloStatus} />{" "}
                     <span className="font-normal text-muted-foreground">
                       — {formatCentavosParaReais(pendente.valorAtualCentavos)}
                     </span>
                   </p>
+
+                  {sugestoes[pendente.chaveExport] && (
+                    <SugestaoVinculoBox
+                      sugestao={sugestoes[pendente.chaveExport]}
+                      desabilitado={salvando || salvandoChave !== null}
+                      onConfirmar={() => void handleConfirmarSugestoes([pendente.chaveExport])}
+                      onTrocar={() =>
+                        handleTrocarSugestao(key, sugestoes[pendente.chaveExport].alvoId)
+                      }
+                    />
+                  )}
 
                   <div className="flex flex-wrap items-end gap-3">
                     <Field className="w-auto">
@@ -672,8 +953,14 @@ export default function VinculosPage() {
                   className="flex flex-col gap-3 rounded-lg border border-amber-400/40 bg-amber-400/5 p-3"
                 >
                   <p className="font-medium">
+                    <CheckboxSelecao
+                      rotulo={pendente.chaveManual}
+                      marcado={selecionados.has(key)}
+                      onChange={(m) => alternarSelecao(key, m)}
+                    />{" "}
                     {pendente.chaveManual}
-                    <BadgeManual />{" "}
+                    <BadgeManual />
+                    <BadgeStatus rotulo={pendente.rotuloStatus} />{" "}
                     <span className="font-normal text-muted-foreground">
                       — {pendente.descricao} ({pendente.instituicao}) —{" "}
                       {pendente.valorAtualCentavos !== null
@@ -775,7 +1062,9 @@ export default function VinculosPage() {
           </CardContent>
         )}
       </Card>
+      )}
 
+      {mostra("vinculados") && (
       <Card>
         <CardHeader>
           <CardTitle>
@@ -792,6 +1081,9 @@ export default function VinculosPage() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-8">
+                    <span className="sr-only">Selecionar</span>
+                  </TableHead>
                   <SortableTableHead
                     sortDirection={vinculadosOrdenados.sortDirectionFor("rotulo")}
                     onSort={() => vinculadosOrdenados.toggleSort("rotulo")}
@@ -819,9 +1111,17 @@ export default function VinculosPage() {
                   const salvando = salvandoChave === v.key;
                   return (
                     <TableRow key={v.key}>
+                      <TableCell>
+                        <CheckboxSelecao
+                          rotulo={v.rotulo}
+                          marcado={selecionados.has(v.key)}
+                          onChange={(m) => alternarSelecao(v.key, m)}
+                        />
+                      </TableCell>
                       <TableCell className="max-w-48 whitespace-normal break-words">
                         {v.rotulo}
                         {v.origem === "manual" && <BadgeManual />}
+                        <BadgeStatus rotulo={v.rotuloStatus} />
                       </TableCell>
                       <TableCell>
                         {v.valorAtualCentavos !== null
@@ -831,6 +1131,7 @@ export default function VinculosPage() {
                       <TableCell>{v.nomeAlvo}</TableCell>
                       <TableCell>
                         <select
+                          aria-label="Reatribuir ao alvo"
                           className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
                           value={reatribuirAlvoId[v.key] ?? v.alvoId}
                           onChange={(e) =>
@@ -906,7 +1207,9 @@ export default function VinculosPage() {
           )}
         </CardContent>
       </Card>
+      )}
 
+      {mostra("fora") && (
       <Card>
         <CardHeader>
           <CardTitle>
@@ -925,6 +1228,9 @@ export default function VinculosPage() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-8">
+                    <span className="sr-only">Selecionar</span>
+                  </TableHead>
                   <SortableTableHead
                     sortDirection={foraDaCarteiraOrdenados.sortDirectionFor("rotulo")}
                     onSort={() => foraDaCarteiraOrdenados.toggleSort("rotulo")}
@@ -946,9 +1252,17 @@ export default function VinculosPage() {
                   const salvando = salvandoChave === f.key;
                   return (
                     <TableRow key={f.key}>
+                      <TableCell>
+                        <CheckboxSelecao
+                          rotulo={f.rotulo}
+                          marcado={selecionados.has(f.key)}
+                          onChange={(m) => alternarSelecao(f.key, m)}
+                        />
+                      </TableCell>
                       <TableCell className="max-w-48 whitespace-normal break-words">
                         {f.rotulo}
                         {f.origem === "manual" && <BadgeManual />}
+                        <BadgeStatus rotulo={f.rotuloStatus} />
                       </TableCell>
                       <TableCell>
                         {f.valorAtualCentavos !== null
@@ -957,6 +1271,7 @@ export default function VinculosPage() {
                       </TableCell>
                       <TableCell>
                         <select
+                          aria-label="Reatribuir ao alvo"
                           className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
                           value={reatribuirAlvoId[f.key] ?? alvos[0]?.id ?? ""}
                           onChange={(e) =>
@@ -1021,7 +1336,9 @@ export default function VinculosPage() {
           )}
         </CardContent>
       </Card>
+      )}
 
+      {mostra("reserva") && (
       <Card>
         <CardHeader>
           <CardTitle>
@@ -1043,6 +1360,9 @@ export default function VinculosPage() {
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-8">
+                    <span className="sr-only">Selecionar</span>
+                  </TableHead>
                   <SortableTableHead
                     sortDirection={reservaEmergenciaOrdenados.sortDirectionFor("rotulo")}
                     onSort={() => reservaEmergenciaOrdenados.toggleSort("rotulo")}
@@ -1066,9 +1386,17 @@ export default function VinculosPage() {
                   const salvando = salvandoChave === r.key;
                   return (
                     <TableRow key={r.key}>
+                      <TableCell>
+                        <CheckboxSelecao
+                          rotulo={r.rotulo}
+                          marcado={selecionados.has(r.key)}
+                          onChange={(m) => alternarSelecao(r.key, m)}
+                        />
+                      </TableCell>
                       <TableCell className="max-w-48 whitespace-normal break-words">
                         {r.rotulo}
                         {r.origem === "manual" && <BadgeManual />}
+                        <BadgeStatus rotulo={r.rotuloStatus} />
                       </TableCell>
                       <TableCell>
                         {r.valorAtualCentavos !== null
@@ -1077,6 +1405,7 @@ export default function VinculosPage() {
                       </TableCell>
                       <TableCell>
                         <select
+                          aria-label="Reatribuir ao alvo"
                           className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
                           value={reatribuirAlvoId[r.key] ?? alvos[0]?.id ?? ""}
                           onChange={(e) =>
@@ -1130,7 +1459,87 @@ export default function VinculosPage() {
           )}
         </CardContent>
       </Card>
+      )}
 
+      {mostra("foraImport") && (vinculos.pendentesForaDoImport ?? []).length > 0 && (
+        <Card data-testid="secao-fora-do-import">
+          <CardHeader>
+            <CardTitle>
+              Sem vínculo, fora do import vigente{" "}
+              {pendentesForaDoImport.length > 0 && `(${pendentesForaDoImport.length})`}
+            </CardTitle>
+            <CardDescription>
+              Estes ativos não têm vínculo, mas não estão no import atual — por isso não
+              contam como pendência nem bloqueiam a calculadora. Você pode vinculá-los ou
+              classificá-los agora, se quiser.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            {pendentesForaDoImport.length === 0 && (
+              <p className="text-sm text-muted-foreground">Nenhum ativo corresponde à busca.</p>
+            )}
+            {pendentesForaDoImport.map((p) => {
+              const key = chaveCsv(p.chaveExport);
+              const salvando = salvandoChave === key;
+              return (
+                <div
+                  key={key}
+                  className="flex flex-wrap items-center gap-2 rounded-lg border border-border p-2"
+                >
+                  <span className="font-medium">
+                    {p.chaveExport}
+                    <BadgeStatus rotulo={statusPorChave[p.chaveExport]?.rotuloStatus} />
+                  </span>
+                  <span className="text-sm text-muted-foreground">
+                    {formatCentavosParaReais(p.valorAtualCentavos)}
+                  </span>
+                  <select
+                    aria-label={`Alvo para ${p.chaveExport}`}
+                    className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
+                    value={reatribuirAlvoId[key] ?? alvos[0]?.id ?? ""}
+                    onChange={(e) =>
+                      setReatribuirAlvoId((prev) => ({ ...prev, [key]: e.target.value }))
+                    }
+                  >
+                    {alvos.length === 0 && <option value="">Nenhum alvo cadastrado</option>}
+                    {alvos.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.nome}
+                      </option>
+                    ))}
+                  </select>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={salvando || alvos.length === 0}
+                    onClick={() => void handleReatribuirCsv(p.chaveExport)}
+                  >
+                    Vincular
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={salvando}
+                    onClick={() => void handleMarcarForaDaCarteiraCsv(p.chaveExport)}
+                  >
+                    Marcar fora da carteira
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={salvando}
+                    onClick={() => void handleMarcarReservaEmergenciaCsv(p.chaveExport)}
+                  >
+                    Marcar reserva de emergência
+                  </Button>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      )}
+
+      {mostra("ignorados") && (
       <Card>
         <CardHeader>
           <CardTitle>Ignorados {ignorados.length > 0 && `(${ignorados.length})`}</CardTitle>
@@ -1165,6 +1574,7 @@ export default function VinculosPage() {
                     Alvo
                   </SortableTableHead>
                   <TableHead>Posição manual</TableHead>
+                  <TableHead>Ações</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -1172,6 +1582,7 @@ export default function VinculosPage() {
                   <TableRow key={i.chaveExport}>
                     <TableCell className="max-w-48 whitespace-normal break-words">
                       {i.chaveExport}
+                      <BadgeStatus rotulo={statusPorChave[i.chaveExport]?.rotuloStatus} />
                     </TableCell>
                     <TableCell>{formatCentavosParaReais(i.valorAtualCentavos)}</TableCell>
                     <TableCell>
@@ -1198,6 +1609,17 @@ export default function VinculosPage() {
                         <span className="text-sm text-muted-foreground">Já cadastrada</span>
                       )}
                     </TableCell>
+                    <TableCell>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={salvandoChave === chaveCsv(i.chaveExport)}
+                        title="Volta o ativo para pendente de vínculo; ele passa a ser lido do export novamente."
+                        onClick={() => void handleDesfazerIgnorar(i.chaveExport)}
+                      >
+                        Desfazer ignorar
+                      </Button>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -1205,6 +1627,7 @@ export default function VinculosPage() {
           )}
         </CardContent>
       </Card>
+      )}
     </div>
   );
 }
