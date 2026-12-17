@@ -390,7 +390,7 @@ describe("alvo-service", () => {
       // alvo de `alvos`, mas incluiria a posição vinculada a ele em
       // patrimonioBase — ver tests/services/aporte-service.test.ts).
       await expect(alvoService.removerAlvo(alvo.id)).rejects.toThrow(
-        `Não é possível remover o alvo 'Zumbi': há 1 ativo(s) vinculado(s) a ele. Revincule-os a outro alvo ou marque como fora da carteira antes de remover.`,
+        `Não é possível remover o alvo 'Zumbi': há 1 ativo(s)/posição(ões) manual(is) vinculado(s) a ele. Revincule-os a outro alvo ou marque como fora da carteira antes de remover.`,
       );
 
       // Nada foi alterado: o vínculo continua íntegro e o alvo continua ativo.
@@ -421,6 +421,54 @@ describe("alvo-service", () => {
 
       const alvoNoBanco = await prisma.alvo.findUniqueOrThrow({ where: { id: alvo.id } });
       expect(alvoNoBanco.ativo).toBe(false);
+    });
+  });
+
+  describe("removerAlvo com posicao_manual vinculada", () => {
+    it("recusa a remoção quando há posição manual ativa vinculada, sem alterar nada", async () => {
+      const alvo = await alvoService.criarAlvo({ nome: "Manual", percentualAlvoBps: 3000 });
+      await prisma.posicao_manual.create({
+        data: { chave_manual: "BTC-M", instituicao: "X", descricao: "BTC", alvo_id: alvo.id, ativo: true },
+      });
+      await prisma.ativo_mapeado.create({
+        data: { chave_export: "MAP-M", alvo_id: alvo.id, fora_da_carteira: false },
+      });
+
+      await expect(alvoService.removerAlvo(alvo.id)).rejects.toThrow(
+        `Não é possível remover o alvo 'Manual': há 2 ativo(s)/posição(ões) manual(is) vinculado(s) a ele.`,
+      );
+      const naoRemovido = await prisma.alvo.findUniqueOrThrow({ where: { id: alvo.id } });
+      expect(naoRemovido.ativo).toBe(true);
+    });
+
+    it("bloqueia só com posição manual ativa (sem ativo_mapeado)", async () => {
+      const alvo = await alvoService.criarAlvo({ nome: "SoManual", percentualAlvoBps: 3000 });
+      await prisma.posicao_manual.create({
+        data: { chave_manual: "SO-M", instituicao: "X", descricao: "SO", alvo_id: alvo.id, ativo: true },
+      });
+      await expect(alvoService.removerAlvo(alvo.id)).rejects.toThrow(/1 ativo\(s\)\/posição\(ões\) manual\(is\)/);
+    });
+
+    it("permite remover quando a posição manual vinculada está inativa", async () => {
+      const alvo = await alvoService.criarAlvo({ nome: "Inativa", percentualAlvoBps: 3000 });
+      await prisma.posicao_manual.create({
+        data: { chave_manual: "INAT-M", instituicao: "X", descricao: "I", alvo_id: alvo.id, ativo: false },
+      });
+      const removido = await alvoService.removerAlvo(alvo.id);
+      expect(removido.ativo).toBe(false);
+    });
+
+    it("permite remover quando existe posição manual ativa sem vínculo a este alvo", async () => {
+      const alvo = await alvoService.criarAlvo({ nome: "Livre", percentualAlvoBps: 3000 });
+      const outro = await alvoService.criarAlvo({ nome: "Outro", percentualAlvoBps: 3000 });
+      await prisma.posicao_manual.createMany({
+        data: [
+          { chave_manual: "SEM-V", instituicao: "X", descricao: "S", alvo_id: null, ativo: true },
+          { chave_manual: "OUTRO-V", instituicao: "X", descricao: "O", alvo_id: outro.id, ativo: true },
+        ],
+      });
+      const removido = await alvoService.removerAlvo(alvo.id);
+      expect(removido.ativo).toBe(false);
     });
   });
 

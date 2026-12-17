@@ -259,7 +259,8 @@ export async function atualizarAlvo(
  * leitura, histórico nunca é alterado).
  *
  * Bloqueia a remoção (sem tocar no banco) se ainda existir algum
- * `ativo_mapeado` vinculado a este alvo (`alvo_id` = id do alvo): um alvo
+ * `ativo_mapeado` ou `posicao_manual` ativa (`ativo: true`) vinculada a
+ * este alvo (`alvo_id` = id do alvo; manuais inativas não bloqueiam): um alvo
  * removido é filtrado da lista de `alvos` usada pelo motor
  * (`aporte-service.montarContextoEntradaMotor`, `ativo: true`), mas o
  * patrimônio da chave vinculada continua entrando em
@@ -276,10 +277,14 @@ export async function atualizarAlvo(
 export async function removerAlvo(alvoId: string): Promise<AlvoDto> {
   const alvo = await exigirAlvoDaVigenciaAberta(alvoId);
 
-  const qtdVinculados = await prisma.ativo_mapeado.count({ where: { alvo_id: alvoId } });
+  const [qtdMapeados, qtdManuais] = await Promise.all([
+    prisma.ativo_mapeado.count({ where: { alvo_id: alvoId } }),
+    prisma.posicao_manual.count({ where: { alvo_id: alvoId, ativo: true } }),
+  ]);
+  const qtdVinculados = qtdMapeados + qtdManuais;
   if (qtdVinculados > 0) {
     throw new Error(
-      `Não é possível remover o alvo '${alvo.nome}': há ${qtdVinculados} ativo(s) vinculado(s) a ele. Revincule-os a outro alvo ou marque como fora da carteira antes de remover.`,
+      `Não é possível remover o alvo '${alvo.nome}': há ${qtdVinculados} ativo(s)/posição(ões) manual(is) vinculado(s) a ele. Revincule-os a outro alvo ou marque como fora da carteira antes de remover.`,
     );
   }
 
