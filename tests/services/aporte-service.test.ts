@@ -710,7 +710,7 @@ describe("aporte-service", () => {
       // para ele, então patrimonioBaseCentavos nunca é inflado por uma
       // posição que não seria creditada a nenhum alvo real (regra 4).
       await expect(alvoService.removerAlvo(alvoZumbi.id)).rejects.toThrow(
-        `Não é possível remover o alvo 'Zumbi': há 1 ativo(s) vinculado(s) a ele. Revincule-os a outro alvo ou marque como fora da carteira antes de remover.`,
+        `Não é possível remover o alvo 'Zumbi': há 1 ativo(s)/posição(ões) manual(is) vinculado(s) a ele. Revincule-os a outro alvo ou marque como fora da carteira antes de remover.`,
       );
 
       const alvoZumbiNoBanco = await prisma.alvo.findUniqueOrThrow({ where: { id: alvoZumbi.id } });
