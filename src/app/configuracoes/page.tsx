@@ -400,6 +400,7 @@ export default function ConfiguracoesPage() {
           <input
             ref={inputArquivoRef}
             type="file"
+            aria-label="Arquivo JSON de configuração"
             accept="application/json,.json"
             className="text-sm"
             onChange={handleArquivoSelecionado}

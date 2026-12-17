@@ -589,6 +589,77 @@ describe("aporte-service", () => {
       expect(calculo.nomesPorAlvoId.constructor).toBe(Object);
       expect(JSON.parse(JSON.stringify(calculo.nomesPorAlvoId))).toEqual(calculo.nomesPorAlvoId);
     });
+
+    it("calcular() retorna percentuaisAlvoPorAlvoId (percentual_alvo_bps de TODO alvo vigente), mesmo padrão de nomesPorAlvoId, inclusive para o alvo sem fatia em sugestao/divisao", async () => {
+      const alvoAcima = await prisma.alvo.create({
+        data: { nome: "WRLD11", percentual_alvo_bps: 2000, vigencia_inicio: new Date("2026-01-01") },
+      });
+      const alvoAbaixo = await prisma.alvo.create({
+        data: { nome: "Pós-fixado", percentual_alvo_bps: 8000, vigencia_inicio: new Date("2026-01-01") },
+      });
+
+      const sessao = await prisma.sessao_import.create({
+        data: {
+          mes_referencia: "2026-07",
+          data_export: new Date("2026-07-28"),
+          status: "VIGENTE",
+          instituicoes: JSON.stringify(["Itaú"]),
+        },
+      });
+
+      await prisma.posicao.createMany({
+        data: [
+          {
+            sessao_import_id: sessao.id,
+            chave_export: "WRLD11-CHAVE",
+            instituicao: "Itaú",
+            quantidade: "100",
+            patrimonio_hoje_centavos: 900_000,
+            tipo_grupo: "ETF",
+            data_ultima_cotacao: new Date("2026-07-28"),
+          },
+          {
+            sessao_import_id: sessao.id,
+            chave_export: "Tesouro Selic 2029",
+            instituicao: "Itaú",
+            quantidade: "1000.00",
+            patrimonio_hoje_centavos: 100_000,
+            tipo_grupo: "TESOURO_DIRETO",
+            data_ultima_cotacao: new Date("2026-07-28"),
+          },
+        ],
+      });
+
+      await prisma.ativo_mapeado.createMany({
+        data: [
+          { chave_export: "WRLD11-CHAVE", alvo_id: alvoAcima.id, fora_da_carteira: false },
+          { chave_export: "Tesouro Selic 2029", alvo_id: alvoAbaixo.id, fora_da_carteira: false },
+        ],
+      });
+
+      const calculo = await aporteService.calcular({
+        valorCentavos: 50_000,
+        incluirDividendos: false,
+        incluirTroco: false,
+        aporteMinimoCentavos: 100,
+      });
+
+      // Sanity: alvoAcima de fato não recebe fatia (déficit <= 0), mas ainda
+      // assim precisa ter seu percentual-alvo exposto abaixo.
+      expect(calculo.sugestao.some((l) => l.alvo_id === alvoAcima.id)).toBe(false);
+
+      expect(calculo.percentuaisAlvoPorAlvoId).toEqual({
+        [alvoAcima.id]: 2000,
+        [alvoAbaixo.id]: 8000,
+      });
+
+      // Shape serializável: objeto plano (não Map), mesma garantia de nomesPorAlvoId.
+      expect(calculo.percentuaisAlvoPorAlvoId).not.toBeInstanceOf(Map);
+      expect(calculo.percentuaisAlvoPorAlvoId.constructor).toBe(Object);
+      expect(JSON.parse(JSON.stringify(calculo.percentuaisAlvoPorAlvoId))).toEqual(
+        calculo.percentuaisAlvoPorAlvoId,
+      );
+    });
   });
 
   describe("alvo removido (zumbi): removerAlvo recusa a remoção enquanto houver ativo_mapeado vinculado, fechando o bug que corrompia o déficit dos alvos ativos", () => {
@@ -1833,4 +1904,114 @@ describe("aporte-service", () => {
       });
     },
   );
+});
+
+describe("aporte-service — registrarAporte grava Σ executado", () => {
+  async function prepararCalculo(dividendo = 0) {
+    await criarCenarioSemPendencia();
+    if (dividendo > 0) {
+      await prisma.dividendo.create({
+        data: { chave_export: "PRIO3", mes_referencia: "2026-07", valor_centavos: dividendo },
+      });
+    }
+    return aporteService.calcular({
+      valorCentavos: 100_000,
+      incluirDividendos: dividendo > 0,
+      incluirTroco: false,
+      aporteMinimoCentavos: 100,
+    });
+  }
+
+  function executadoCom(calculo: Awaited<ReturnType<typeof prepararCalculo>>, delta: number) {
+    const executado = calculo.sugestao.map((l) => ({ ...l }));
+    executado[0].valor_centavos += delta;
+    return executado;
+  }
+
+  async function registrar(
+    calculo: Awaited<ReturnType<typeof prepararCalculo>>,
+    executado: ReturnType<typeof executadoCom>,
+  ) {
+    return aporteService.registrarAporte({
+      sessaoImportId: calculo.sessaoImportId,
+      sugestao: calculo.sugestao,
+      executado,
+      // ignorado pelo service: o total gravado é Σ executado
+      valorTotalCentavos: calculo.valorTotalCentavos,
+      valorDividendosCentavos: calculo.valorDividendosCentavos,
+      trocoCentavos: calculo.resultado.trocoCentavos,
+      dividendosIncluidosIds: calculo.dividendosIncluidosIds,
+    });
+  }
+
+  it.each([
+    ["abaixo do total", -5_000],
+    ["igual ao total", 0],
+    ["acima do total", 3_000],
+  ])("executado %s: valor_total_centavos = Σ executado", async (_nome, delta) => {
+    const calculo = await prepararCalculo();
+    expect(calculo.valorTotalCentavos).toBe(100_000);
+    const executado = executadoCom(calculo, delta);
+    const { aporteId } = await registrar(calculo, executado);
+
+    const aporte = await prisma.aporte.findUniqueOrThrow({ where: { id: aporteId } });
+    expect(aporte.valor_total_centavos).toBe(100_000 + delta);
+    expect(JSON.parse(aporte.sugestao)).toEqual(calculo.sugestao);
+    expect(aporte.troco_centavos).toBe(calculo.resultado.trocoCentavos);
+  });
+
+  it("dividendos incluídos continuam marcados como usados mesmo com executado menor que o total", async () => {
+    const calculo = await prepararCalculo(4_000);
+    expect(calculo.dividendosIncluidosIds).toHaveLength(1);
+    const { aporteId } = await registrar(calculo, executadoCom(calculo, -10_000));
+
+    const aporte = await prisma.aporte.findUniqueOrThrow({ where: { id: aporteId } });
+    expect(aporte.valor_total_centavos).toBe(104_000 - 10_000);
+    expect(aporte.valor_dividendos_centavos).toBe(4_000);
+    const divs = await prisma.dividendo.findMany();
+    expect(divs.every((d) => d.aporte_id === aporteId)).toBe(true);
+  });
+
+  it("erro quando Σ executado < dividendos incluídos; nada é gravado", async () => {
+    const calculo = await prepararCalculo(4_000);
+    const executado = calculo.sugestao.map((l) => ({ ...l, valor_centavos: 0 }));
+    executado[0].valor_centavos = 3_999;
+
+    await expect(registrar(calculo, executado)).rejects.toThrow(
+      /Executado menor que os dividendos incluídos/,
+    );
+    expect(await prisma.aporte.count()).toBe(0);
+    expect((await prisma.dividendo.findMany()).every((d) => d.aporte_id === null)).toBe(true);
+  });
+
+  it("Σ executado == dividendos é aceito", async () => {
+    const calculo = await prepararCalculo(4_000);
+    const executado = calculo.sugestao.map((l) => ({ ...l, valor_centavos: 0 }));
+    executado[0].valor_centavos = 4_000;
+    const { aporteId } = await registrar(calculo, executado);
+    const aporte = await prisma.aporte.findUniqueOrThrow({ where: { id: aporteId } });
+    expect(aporte.valor_total_centavos).toBe(4_000);
+  });
+
+  it("erro quando Σ executado <= 0", async () => {
+    const calculo = await prepararCalculo();
+    const executado = calculo.sugestao.map((l) => ({ ...l, valor_centavos: 0 }));
+    await expect(registrar(calculo, executado)).rejects.toThrow(/total executado deve ser > 0/);
+    await expect(registrar(calculo, [])).rejects.toThrow(/total executado deve ser > 0/);
+    expect(await prisma.aporte.count()).toBe(0);
+  });
+
+  it.each([
+    ["negativo", -1],
+    ["fracionário", 10.5],
+    ["NaN", Number.NaN],
+  ])("linha de executado %s: erro de valor_centavos inválido e nada gravado", async (_n, valor) => {
+    const calculo = await prepararCalculo();
+    const executado = executadoCom(calculo, 0);
+    executado[1] = { ...executado[1], valor_centavos: valor };
+    await expect(registrar(calculo, executado)).rejects.toThrow(
+      /registrarAporte: valor_centavos inválido para o alvo/,
+    );
+    expect(await prisma.aporte.count()).toBe(0);
+  });
 });

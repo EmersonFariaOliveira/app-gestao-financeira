@@ -179,6 +179,39 @@ config (settings)        chave-valor em JSON
 └─ ...                   exportável/importável como backup manual
 ```
 
+### 4.0 Status único do ativo, vigências e simulações (feature 004)
+
+```
+status do ativo (derivado, nunca persistido)
+  Um único conjunto de regras, usado por TODAS as telas (Dashboard,
+  Vínculos, Posições manuais, Carteira alvo, menu, calculadora):
+  IGNORADO (só CSV) → FORA_DA_CARTEIRA → RESERVA → VINCULADO → PENDENTE
+  VINCULADO exige alvo da vigência aberta e ativo; vínculo a alvo
+  encerrado = PENDENTE (motivo "alvo encerrado") + aviso de consistência.
+  Estados são mutuamente exclusivos: definir um zera os demais.
+  Pendências = chaves da sessão vigente mais recente sem vínculo
+  resolvido + posições manuais ativas sem vínculo resolvido.
+
+alvo
+└─ origem_alvo_id (FK, null)  alvo da vigência anterior de que este foi
+                              clonado/editado — linhagem entre vigências
+
+vigencia_alvo                 metadados de uma vigência da carteira alvo
+├─ inicio (único)             = vigencia_inicio dos alvos da vigência
+├─ nome / descricao (null)    ex.: "Revisão Finclass dez/2026"
+├─ desvinculados (JSON)       vínculos zerados por remoção de alvo na
+│                             abertura — usado para desfazer
+└─ criado_em
+
+simulacao_aporte              cenário salvo da calculadora; NÃO é aporte
+├─ nome                       executado: nunca consome dividendo/troco,
+├─ sessao_import_id (FK)      nunca gera incremento de valor investido
+├─ valor_total_centavos
+├─ parametros (JSON)
+├─ resultado (JSON)           números exatamente como exibidos; reabrir
+└─ criado_em                  nunca recalcula
+```
+
 ### 4.1 Posições manuais e ajustes de valor investido
 
 ```
@@ -247,8 +280,8 @@ Observações:
 3. **Divisão do aporte:** preencher a fila de cima para baixo. O aporte cobre o déficit do 1º da fila; se sobrar, vai para o 2º, e assim por diante. **Transbordo:** se o aporte exceder a soma de todos os déficits (ex.: mês de 13º), o excedente é distribuído proporcionalmente aos percentuais-alvo — a carteira cresce equilibrada.
 4. **Ativos "Fora da carteira alvo" não participam:** posições vinculadas ao marcador especial *Fora da carteira* (ver 6.3) são excluídas da base de cálculo do patrimônio usado nos percentuais e nunca recebem aporte. São exibidas à parte no dashboard. Sem isso, ativos legados que não existem na carteira Finclass corromperiam todos os déficits.
 5. **Aporte mínimo por transação (configurável, ex.: R$ 500):** se a fatia destinada a um alvo ficar abaixo do mínimo, ela não é criada — o valor é realocado para o topo da fila. Elimina micro-transações por definição.
-6. **Sugestão editável (veto humano):** o usuário pode zerar ou alterar qualquer linha; o app redistribui o restante seguindo as mesmas regras.
-7. **Arredondamento por lote (v1):** para ativos B3 (ações/FIIs/ETFs), arredondar para cotas inteiras usando a cotação do export; sobras de troco vão para o alvo de renda fixa (que aceita valor quebrado) ou ficam registradas para o mês seguinte. **Não se aplica a EXTERIOR** (compra fracionada), a renda fixa/Tesouro (valor livre), nem a posições manuais (também valor livre — ver seção 5.2). Nota: a cotação do export pode estar defasada — o registro do executado aceita os valores reais da ordem.
+6. **Sugestão editável (veto humano):** o usuário pode zerar ou alterar qualquer linha; o app redistribui o restante seguindo as mesmas regras. Linhas ajustadas são intocáveis: não passam pelo arredondamento por lote (regra 7) nem recebem sobra de troco. Os ajustes são o *plano* (veto antes de executar); o que foi de fato executado na corretora é informado no registro do aporte (6.5).
+7. **Arredondamento por lote (v1):** para ativos B3 (ações/FIIs/ETFs), arredondar para cotas inteiras usando a cotação do export; sobras de troco vão para o alvo de renda fixa (que aceita valor quebrado) ou ficam registradas para o mês seguinte. Linhas ajustadas pelo usuário (regra 6) não são arredondadas nem recebem troco; se o troco criaria uma linha nova abaixo do mínimo (regra 5), ele fica registrado para o mês seguinte. **Não se aplica a EXTERIOR** (compra fracionada), a renda fixa/Tesouro (valor livre), nem a posições manuais (também valor livre — ver seção 5.2). Nota: a cotação do export pode estar defasada — o registro do executado aceita os valores reais da ordem.
 8. **Banda de tolerância (padrão ±1,5 p.p., configurável):** usada no dashboard para colorir desvios (dentro/fora da banda). É apenas visual — o motor sempre usa o déficit bruto para ordenar a fila, mesmo com todos os alvos dentro da banda.
 9. **Posições só mudam via import (intencional):** registrar um aporte executado NÃO atualiza as posições — a fonte única da verdade é o export do MyCapital (ou, no caso das posições manuais, o valor informado na tela de import). O dashboard reflete o aporte apenas no import seguinte. Não "corrigir" este comportamento na implementação.
 
@@ -282,6 +315,10 @@ A visão de 10 segundos: "como estou vs. onde deveria estar".
 - Gráfico/barras de alocação **atual vs. alvo** por grupo, com desvio destacado (verde dentro da banda de tolerância, vermelho fora).
 - Atalhos: "Novo import" e "Calcular aporte".
 - Alerta se houver ativos sem vínculo pendentes.
+- **Checklist mensal** no topo (feature 004): posição do mês importada (sessão vigente do mês corrente ou anterior), vínculos sem pendência, alvos atualizados (soma 100% e sem inconsistência de alvo, com data da vigência) e aporte calculado (aporte registrado sobre sessão do mês de referência vigente). Cada passo tem status, referência e link; recolhe quando tudo está concluído.
+- **Avisos de consistência** nomeados, com diferença e link para a correção: soma dos alvos ≠ 100%, soma das categorias ≠ total na carteira alvo, valor em alvo encerrado, posição manual sem valor no import vigente, estado conflitante (bloqueantes) e alvo sem posição (informativo).
+- **"O que merece atenção agora"**: alvos fora da banda e as 3 maiores faltas; clique filtra a tabela. Busca, ordenação indicada no cabeçalho, base do cálculo e data da posição sempre visíveis; explicações curtas de banda, desvio e pendente.
+- **Menu agrupado** (Carteira, Dados, Configuração) com contadores de pendência (Vínculos, Posições manuais, Carteira alvo) iguais aos do checklist.
 
 ### 6.2 Import mensal
 - Área de drag-and-drop multi-arquivo (um CSV por instituição), agrupados numa **sessão de import**.
@@ -298,19 +335,27 @@ A visão de 10 segundos: "como estou vs. onde deveria estar".
 - Lista: chave do export → dropdown de alvos existentes, criar alvo novo na hora, marcar como **"Fora da carteira alvo"** (ativo legado que não participa dos cálculos nem recebe aporte), ou marcar como **"Ignorar (substituído por posição manual)"** (ativo cujo dado do export está incorreto — ex.: CDB — e que passa a ser representado por uma `posicao_manual` vinculada ao mesmo alvo; ver seção 6.9).
 - Vínculos memorizados; tela também acessível para revisão/correção.
 - A calculadora de aporte é **bloqueada enquanto houver ativos pendentes de vínculo** — pendência distorceria os déficits silenciosamente.
+- **Vínculos assistidos** (feature 004): sugestão de alvo por nome igual ao alvo, nome parecido com alvo ou com ativo já vinculado — sempre com motivo, nunca aplicada sem confirmação (não é recomendação de ativo: só associa ativo já possuído a alvo já declarado). Ações em lote (fora da carteira, reserva, confirmar sugestões), filtros por estado e busca lembrados entre visitas, desfazer "ignorar".
 
 ### 6.4 Carteira alvo
 - CRUD dos alvos: nome + percentual, com validação da soma = 100%.
 - Versionamento: botão "a Finclass mudou a carteira" fecha a vigência atual e abre uma nova, preservando a coerência do histórico.
 - Visão de quais ativos do export apontam para cada alvo.
+- **Edição em lote da nova vigência** (feature 004): todos os alvos numa tela, soma fixa no topo (faltam/sobram p.p.), confirmação só com 100%, resumo de diferenças (entrou, saiu, mudou) e quantos ativos ficarão pendentes por alvo removido. Vínculos dos alvos mantidos são transferidos; os de alvos removidos ficam pendentes.
+- **Histórico de vigências** com comparação entre quaisquer duas. **Desfazer a última abertura** só quando nenhum aporte foi registrado depois dela e nenhum vínculo aponta para alvo criado nela.
+- **Categoria** (tag) escolhida entre as existentes ou criada explicitamente; nomes equivalentes (caixa, acento, espaços) são a mesma categoria, com cor estável.
 
 ### 6.5 Calculadora de aporte (a tela-coração)
 - Input: valor do aporte do mês + aporte mínimo por transação (lembrado da última vez).
 - Opção *"incluir R$ X de dividendos ainda não utilizados"* — soma ao valor do aporte e marca os dividendos como utilizados ao registrar.
 - Output: fila de prioridade com déficit de cada alvo e a divisão sugerida em R$.
 - Cada linha editável (zerar/alterar) com redistribuição automática do restante.
+- Diálogo de registro do executado: resumo ao vivo *total considerado × executado × não executado*; o aporte é gravado com o valor **executado** (Σ das linhas), e o botão de confirmar exibe esse valor. Executado abaixo do total: a diferença sai do valor digitado e, se maior que ele, do troco anterior incluído (dividendos incluídos contam como totalmente usados; nada vira troco). Executado acima do total: o excedente conta como valor digitado a mais. Executado menor que os dividendos incluídos: registro bloqueado até desmarcar os dividendos.
 - Arredondamento por lote aplicado a ativos B3 (cotas inteiras + destino do troco visível).
-- Simulação do "depois": como fica a alocação se o aporte for executado como sugerido.
+- Simulação do "depois": como fica a alocação se o aporte for executado como sugerido — por alvo e por categoria (% atual, aporte, % depois).
+- Controle deslizante para o valor total, sincronizado com o campo, recalculando na hora (só simula, nada é registrado).
+- **Simulações salvas** com nome e data, para comparar cenários; reabrir mostra os números gravados e avisa se a sessão de origem não é mais a vigente.
+- **Lista de compras exportável** (texto copiável e CSV): alvo, ativo (ou candidatos, se o alvo tiver vários), valor e cotas. Execução continua manual na corretora.
 - Botão "registrar como executado" → grava sugerido + executado no snapshot e, silenciosamente, gera as pendências de incremento de valor investido (seção 5.2) para os alvos elegíveis — sem ação extra do usuário nesse momento; elas só aparecem na próxima tela de import (6.9).
 
 ### 6.6 Dividendos
@@ -369,6 +414,8 @@ Aparece dentro do fluxo de import (6.2), depois do parse do CSV e antes de confi
 | Backup de configuração | Export/import de alvos + vínculos + settings em JSON |
 | Ativos legados sem alvo | Marcador "Fora da carteira alvo": excluídos da base de % e do aporte, exibidos à parte |
 | Aporte maior que a soma dos déficits | Excedente distribuído proporcionalmente aos percentuais-alvo |
+| Ajuste do usuário vs. arredondamento por lote | Ajuste prevalece: linha fixada não é arredondada nem recebe troco (reflete o que foi executado na corretora) |
+| Executado diferente do sugerido | Ajuste do executado é feito no diálogo de registro, não na calculadora; o aporte é gravado com Σ executado (diferença sai/entra no valor digitado; dividendos incluídos contam como usados; nada vira troco), com confirmação exibindo o valor |
 | Dividendo não utilizado | Permanece disponível nos meses seguintes; ao entrar num aporte, ganha `aporte_id` e sai da oferta (sem dupla contagem) |
 | Origem do `mes_referencia` | Data das posições (data_export), não do upload; editável no preview |
 | Calculadora com vínculos pendentes | Bloqueada até resolver — pendência distorceria os déficits |
@@ -379,6 +426,12 @@ Aparece dentro do fluxo de import (6.2), depois do parse do CSV e antes de confi
 | Ativos que devem ser excluídos do parser | Novo estado no vínculo (6.3): "Ignorar (substituído por posição manual)" — CSV lido mas excluído da consolidação, sem alarme repetido de "ativo novo" |
 | Uso de `valor_investido` (manual ou corrigido) no motor | Nunca entra no cálculo de déficit — puramente informativo (dashboard/histórico), não é cálculo de rentabilidade |
 | Incremento de valor investido a partir de aporte executado | Automático quando o vínculo alvo→ativo é exclusivo (1 fundo ou 1 posição manual por alvo); pendente para distribuição manual quando ambíguo; sempre editável antes de confirmar, nunca aplicado silenciosamente |
+
+| Status do ativo entre telas (feature 004) | Regra única derivada (5 estados, prioridade ignorado → fora → reserva → vinculado → pendente); nenhuma tela tem regra própria |
+| Inconsistências de dados | Checagens automáticas viram avisos nomeados com link para a correção, nunca número estranho silencioso |
+| Abertura de vigência | Edição em lote com soma 100% obrigatória e resumo de diferenças; linhagem por `origem_alvo_id`; desfazer só sem aporte posterior |
+| Simulações de aporte | Podem ser salvas; nunca são aporte executado nem afetam dividendos, troco, incrementos ou posições |
+| Ações destrutivas | Confirmação com consequência + "Desfazer" no aviso de sucesso |
 
 ## 8. Pendências para a fase de implementação
 

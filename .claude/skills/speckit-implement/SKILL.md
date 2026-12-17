@@ -167,6 +167,25 @@ You **MUST** consider the user input before proceeding (if not empty).
    - **Integration work**: Database connections, middleware, logging, external services
    - **Polish and validation**: Unit tests, performance optimization, documentation
 
+**Layer delegation (project-specific rule — see CLAUDE.md)**:
+
+- Each task MUST be delegated to the subagent that owns the corresponding layer:
+  CSV format/parsing (`src/parser/**`) → `especialista-csv`; deficit, priority
+  queue, contribution split, dividends (`src/core/**`) → `calculista-aporte`;
+  schema, migrations, SQLite, services (`prisma/**`, `src/db/**`,
+  `src/services/**`) → `arquiteto-dados`; screens/components/server actions
+  (`src/app/**`, `src/components/**`, `src/hooks/**`) → `desenvolvedor-ui`.
+  Implementing engine logic in the main thread is forbidden.
+- If a task in tasks.md has no `[subagente]` annotation, or its file paths are
+  vague, delegate to `mapeador-escopo` first to resolve files and owners before
+  delegating the implementation.
+- After each completed group of tasks (phase or user story), run the
+  post-implementation sequence: `engenheiro-testes` → `guardiao-spec` →
+  ask the user explicitly "Quer que eu commite?" (with a short summary of the
+  changes). Only after an explicit yes, delegate to `gerente-release` with the
+  files in scope — it groups and creates the commits itself and returns the
+  hashes. Never commit without the yes; if declined, do not insist.
+
 8. Progress tracking and error handling:
    - Report progress after each completed task
    - Halt execution if any non-parallel task fails

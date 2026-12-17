@@ -2,6 +2,18 @@ import { prisma } from "@/db/client";
 import { getConfig, setConfig } from "@/services/config-service";
 import { totalDisponivelCentavos as totalDividendosDisponivelCentavos } from "@/services/dividendo-service";
 import { calcularAporte } from "@/core/motor";
+import {
+  listaComprasParaCsv,
+  listaComprasParaTexto,
+  montarListaCompras,
+  type ListaCompras,
+} from "@/core/aporte/lista-compras";
+import {
+  simularPorCategoria,
+  type SimulacaoAlvo,
+  type SimulacaoCategoria,
+} from "@/core/motor/simulacao";
+import { carregarStatusItens } from "@/services/status-itens-service";
 import type {
   AjusteUsuario,
   AlvoVigente,
@@ -86,6 +98,19 @@ export interface CalcularOutput {
    * serializa.
    */
   nomesPorAlvoId: Record<string, string>;
+  /**
+   * Percentual-alvo (`AlvoVigente.percentualBps`, em bps) de TODO alvo
+   * vigente, indexado por `alvoId` — mesmo padrão/motivo de `nomesPorAlvoId`
+   * acima: `resultado.fila` inclui alvos sem fatia em `divisao`, e o motor
+   * não devolve `percentualBps` de volta em `ResultadoMotor` (ele só entra
+   * como entrada, via `contexto.alvos`), então precisa ser exposto aqui para
+   * a UI não perder o dado.
+   */
+  percentuaisAlvoPorAlvoId: Record<string, number>;
+  /** Antes/depois por alvo (feature 004, FR-030): `simulacaoDepois` + valor final da `divisao`. */
+  porAlvo: SimulacaoAlvo[];
+  /** `porAlvo` agregado por categoria canônica (tag dos alvos); "Sem categoria" por último. */
+  porCategoria: SimulacaoCategoria[];
 }
 
 export interface RegistrarAporteInput {
@@ -93,7 +118,11 @@ export interface RegistrarAporteInput {
   sessaoImportId: string;
   sugestao: LinhaAporte[];
   executado: LinhaAporte[];
-  valorTotalCentavos: number;
+  /**
+   * OPCIONAL e apenas referência (total da tela): é IGNORADO na gravação.
+   * `aporte.valor_total_centavos` = Σ `executado[].valor_centavos`, calculado aqui.
+   */
+  valorTotalCentavos?: number;
   valorDividendosCentavos: number;
   /** `resultado.trocoCentavos` do motor (research.md R10). */
   trocoCentavos: number;
@@ -113,87 +142,16 @@ async function obterSessaoVigenteMaisRecente() {
 }
 
 /**
- * Cruza as `chave_export` das posições de uma sessão com `ativo_mapeado` e
- * retorna as que estão pendentes (data-model.md: `alvo_id = null AND
- * fora_da_carteira = false AND reserva_emergencia = false AND
- * ignorar_no_import = false`), incluindo — defensivamente — chaves sem
- * NENHUM registro de `ativo_mapeado` (estado equivalente a pendente, ainda
- * que fora do fluxo normal em que o import já cria o pendente).
- * `reserva_emergencia = true` e `ignorar_no_import = true` são estados
- * RESOLVIDOS — não bloqueiam a calculadora (`ignorar_no_import` é checado
- * com a MESMA prioridade de `mapeamento-service.listarVinculos`, antes de
- * fora_da_carteira/reserva_emergencia/alvo_id; mesma checagem duplicada em
- * import-service.listarPendenciasDaSessao, por decisão explícita de
- * manter os dois locais idênticos em vez de acoplá-los).
- */
-async function listarPendenciasDaSessao(sessaoId: string): Promise<string[]> {
-  const posicoes = await prisma.posicao.findMany({
-    where: { sessao_import_id: sessaoId },
-    select: { chave_export: true },
-    distinct: ["chave_export"],
-  });
-  const chaves = posicoes.map((p) => p.chave_export);
-  if (chaves.length === 0) return [];
-
-  const mapeamentos = await prisma.ativo_mapeado.findMany({
-    where: { chave_export: { in: chaves } },
-  });
-  const mapaPorChave = new Map(mapeamentos.map((m) => [m.chave_export, m]));
-
-  return chaves.filter((chave) => {
-    const mapeamento = mapaPorChave.get(chave);
-    return (
-      !mapeamento ||
-      (!mapeamento.ignorar_no_import &&
-        mapeamento.alvo_id === null &&
-        !mapeamento.fora_da_carteira &&
-        !mapeamento.reserva_emergencia)
-    );
-  });
-}
-
-/**
- * Pendências de `posicao_manual` (data-model.md: mesmo critério "pendente"
- * de `ativo_mapeado` — `alvo_id = null AND fora_da_carteira = false AND
- * reserva_emergencia = false`). Identificadas por `chave_manual`, mesma
- * lista de strings usada para `chave_export` (a mensagem de erro em
- * `calcular()` só faz `.join(", ")`, sem distinguir origem).
- *
- * Deliberadamente INDEPENDENTE de sessão de import: `posicao_manual` não é
- * filha de `sessao_import` (data-model.md, seção 4.1) — uma posição manual
- * pendente bloqueia a calculadora mesmo que não haja nenhuma sessão vigente
- * (não seria coerente exigir sessão para enxergar uma pendência que não
- * depende de sessão nenhuma). Função irmã de `listarPendenciasDaSessao`
- * em vez de query embutida nela — mantém o nome "DaSessao" fiel ao que a
- * função faz, e deixa explícito nos dois pontos de chamada
- * (`listarPendencias` e `montarContextoEntradaMotor`) que são duas fontes
- * de pendência distintas sendo combinadas.
- */
-async function listarPendenciasPosicoesManuais(): Promise<string[]> {
-  const pendentes = await prisma.posicao_manual.findMany({
-    where: { ativo: true, alvo_id: null, fora_da_carteira: false, reserva_emergencia: false },
-    select: { chave_manual: true },
-  });
-  return pendentes.map((p) => p.chave_manual);
-}
-
-/**
- * Pendências da sessão vigente mais recente, combinadas com as pendências
- * de posição manual (independentes de sessão — ver
- * `listarPendenciasPosicoesManuais`). Sem sessão vigente nenhuma, as
- * pendências de `ativo_mapeado`/CSV são `[]` (não há o que cruzar sem
- * posições importadas — `montarContextoEntradaMotor` falha por outro
- * motivo, "sem sessão", nesse caso), mas as pendências de posição manual
- * continuam sendo retornadas normalmente.
+ * Pendências da calculadora = o conjunto ÚNICO de pendências (feature 004,
+ * FR-003, research.md R2): chaves da sessão vigente mais recente com status
+ * PENDENTE (inclui chave sem `ativo_mapeado` e vínculo a alvo encerrado) +
+ * posições manuais ativas PENDENTES (independentes de sessão — contam mesmo
+ * sem sessão vigente). `ignorar_no_import`, fora da carteira e reserva são
+ * estados resolvidos. Identificadas por `chave_export`/`chave_manual`.
  */
 export async function listarPendencias(): Promise<string[]> {
-  const [sessao, pendenciasManuais] = await Promise.all([
-    obterSessaoVigenteMaisRecente(),
-    listarPendenciasPosicoesManuais(),
-  ]);
-  if (!sessao) return pendenciasManuais;
-  const pendenciasSessao = await listarPendenciasDaSessao(sessao.id);
-  return [...pendenciasSessao, ...pendenciasManuais];
+  const { pendencias } = await carregarStatusItens();
+  return pendencias.map((p) => p.chave);
 }
 
 /** Soma quantidades decimais (string) B3; retorna `null` se o total não for inteiro (não deveria ocorrer em B3 — research.md R6). */
@@ -212,6 +170,8 @@ interface ContextoEntradaMotor {
   alvos: AlvoVigente[];
   posicoes: PosicaoConsolidada[];
   cotacoes: CotacaoB3[];
+  /** Categoria (tag) de cada alvo vigente; `null` = sem categoria. */
+  tagPorAlvoId: Record<string, string | null>;
 }
 
 /**
@@ -232,11 +192,7 @@ async function montarContextoEntradaMotor(): Promise<ContextoEntradaMotor> {
   // posicao_manual (independentes de sessão — ver
   // listarPendenciasPosicoesManuais) — mesmo bloqueio (FR-015) para as duas
   // origens, mesma mensagem de erro.
-  const [pendenciasSessao, pendenciasManuais] = await Promise.all([
-    listarPendenciasDaSessao(sessao.id),
-    listarPendenciasPosicoesManuais(),
-  ]);
-  const pendencias = [...pendenciasSessao, ...pendenciasManuais];
+  const pendencias = await listarPendencias();
   if (pendencias.length > 0) {
     throw new Error(
       `Calculadora bloqueada: ${pendencias.length} ativo(s) pendente(s) de vínculo (${pendencias.join(", ")}). Resolva em /vinculos antes de calcular.`,
@@ -446,7 +402,9 @@ async function montarContextoEntradaMotor(): Promise<ContextoEntradaMotor> {
     }
   }
 
-  return { sessaoId: sessao.id, alvos, posicoes, cotacoes };
+  const tagPorAlvoId = Object.fromEntries(alvosDb.map((a) => [a.id, a.tag]));
+
+  return { sessaoId: sessao.id, alvos, posicoes, cotacoes, tagPorAlvoId };
 }
 
 /** Troco do arredondamento por lote do último aporte registrado (research.md R10). */
@@ -555,6 +513,20 @@ export async function calcular(input: CalcularInput): Promise<CalcularOutput> {
   const nomePorAlvoId = new Map(contexto.alvos.map((a) => [a.alvoId, a.nome]));
   const sugestao = resultado.divisao.map((linha) => paraLinhaAporte(linha, nomePorAlvoId));
   const nomesPorAlvoId = Object.fromEntries(nomePorAlvoId);
+  const percentuaisAlvoPorAlvoId = Object.fromEntries(
+    contexto.alvos.map((a) => [a.alvoId, a.percentualBps]),
+  );
+
+  // Feature 004 (US7): antes/depois por alvo e por categoria. Só agrega o
+  // resultado do motor (nenhuma regra muda); nada é persistido aqui.
+  const aportePorAlvo = new Map(resultado.divisao.map((l) => [l.alvoId, l.valorCentavos]));
+  const porAlvo: SimulacaoAlvo[] = resultado.simulacaoDepois.map((s) => ({
+    alvoId: s.alvoId,
+    percentualAntesBps: s.percentualAntesBps,
+    aporteCentavos: aportePorAlvo.get(s.alvoId) ?? 0,
+    percentualDepoisBps: s.percentualDepoisBps,
+  }));
+  const porCategoria = simularPorCategoria(porAlvo, contexto.tagPorAlvoId);
 
   return {
     resultado,
@@ -565,6 +537,9 @@ export async function calcular(input: CalcularInput): Promise<CalcularOutput> {
     trocoAnteriorIncluidoCentavos,
     sugestao,
     nomesPorAlvoId,
+    percentuaisAlvoPorAlvoId,
+    porAlvo,
+    porCategoria,
   };
 }
 
@@ -668,8 +643,21 @@ async function gerarIncrementosPendentes(
 export async function registrarAporte(
   input: RegistrarAporteInput,
 ): Promise<{ aporteId: string }> {
-  if (input.valorTotalCentavos <= 0) {
-    throw new Error("registrarAporte: valorTotalCentavos deve ser > 0.");
+  for (const l of input.executado) {
+    if (!Number.isInteger(l.valor_centavos) || l.valor_centavos < 0) {
+      throw new Error(
+        `registrarAporte: valor_centavos inválido para o alvo ${l.alvo_id} (esperado inteiro >= 0, recebido ${l.valor_centavos}).`,
+      );
+    }
+  }
+  const valorExecutadoCentavos = input.executado.reduce((soma, l) => soma + l.valor_centavos, 0);
+  if (valorExecutadoCentavos <= 0) {
+    throw new Error("registrarAporte: o total executado deve ser > 0.");
+  }
+  if (valorExecutadoCentavos < input.valorDividendosCentavos) {
+    throw new Error(
+      "Executado menor que os dividendos incluídos — desmarque os dividendos e recalcule.",
+    );
   }
 
   const aporteId = await prisma.$transaction(async (tx) => {
@@ -696,7 +684,7 @@ export async function registrarAporte(
     const aporte = await tx.aporte.create({
       data: {
         sessao_import_id: input.sessaoImportId,
-        valor_total_centavos: input.valorTotalCentavos,
+        valor_total_centavos: valorExecutadoCentavos,
         valor_dividendos_centavos: input.valorDividendosCentavos,
         sugestao: JSON.stringify(input.sugestao),
         executado: JSON.stringify(input.executado),
@@ -724,4 +712,255 @@ export async function registrarAporte(
   });
 
   return { aporteId };
+}
+
+// ---------------------------------------------------------------------------
+// Feature 004 (US7): simulações salvas e lista de compras.
+//
+// `simulacao_aporte` guarda o que foi EXIBIDO (nunca recalcula ao reabrir) e
+// NUNCA é lida pelo motor nem toca em dividendos, troco, incrementos ou
+// posições: salvar/excluir/restaurar escrevem somente nessa tabela.
+// ---------------------------------------------------------------------------
+
+export interface ParametrosSimulacao {
+  valorAporteCentavos: number;
+  aporteMinimoCentavos: number;
+  incluirDividendos: boolean;
+  dividendosCentavos: number;
+  incluirTroco: boolean;
+  trocoCentavos: number;
+  ajustes: AjusteUsuario[];
+}
+
+export interface ResultadoSimulacao {
+  linhas: LinhaAporte[];
+  porAlvo: SimulacaoAlvo[];
+  porCategoria: SimulacaoCategoria[];
+  trocoCentavos: number;
+  /** Nomes dos alvos por id, gravados para reabrir sem consultar alvos (opcional). */
+  nomesPorAlvoId?: Record<string, string>;
+}
+
+export interface SalvarSimulacaoInput {
+  nome: string;
+  sessaoImportId: string;
+  parametros: ParametrosSimulacao;
+  resultado: ResultadoSimulacao;
+  /** Opcional; padrão = aporte + dividendos (se incluídos) + troco (se incluído). */
+  valorTotalCentavos?: number;
+}
+
+export interface SimulacaoResumo {
+  id: string;
+  nome: string;
+  criadoEm: Date;
+  sessaoImportId: string;
+  mesReferencia: string;
+  valorTotalCentavos: number;
+  sessaoAindaVigente: boolean;
+}
+
+export interface SimulacaoCompleta extends SimulacaoResumo {
+  parametros: ParametrosSimulacao;
+  resultado: ResultadoSimulacao;
+}
+
+/** Linha completa da tabela, serializável (JSON) — retorno de `excluirSimulacao`, entrada de `restaurarSimulacao`. */
+export interface SnapshotSimulacao {
+  id: string;
+  nome: string;
+  sessaoImportId: string;
+  valorTotalCentavos: number;
+  /** JSON string, exatamente como gravado. */
+  parametros: string;
+  /** JSON string, exatamente como gravado. */
+  resultado: string;
+  /** ISO 8601. */
+  criadoEm: string;
+}
+
+const NOME_SIMULACAO_MAX = 80;
+
+function validarNomeSimulacao(nome: string): string {
+  const aparado = typeof nome === "string" ? nome.trim() : "";
+  if (aparado.length < 1 || aparado.length > NOME_SIMULACAO_MAX) {
+    throw new Error(`O nome da simulação deve ter entre 1 e ${NOME_SIMULACAO_MAX} caracteres.`);
+  }
+  return aparado;
+}
+
+function inteiroNaoNegativo(valor: unknown, campo: string): number {
+  if (typeof valor !== "number" || !Number.isInteger(valor) || valor < 0) {
+    throw new Error(`salvarSimulacao: "${campo}" deve ser um inteiro em centavos >= 0.`);
+  }
+  return valor;
+}
+
+/** Salva uma simulação nomeada. Valida o nome (1–80 após trim) e que os valores são inteiros em centavos. */
+export async function salvarSimulacao(input: SalvarSimulacaoInput): Promise<{ id: string }> {
+  const nome = validarNomeSimulacao(input.nome);
+  const p = input.parametros;
+  inteiroNaoNegativo(p.valorAporteCentavos, "parametros.valorAporteCentavos");
+  inteiroNaoNegativo(p.aporteMinimoCentavos, "parametros.aporteMinimoCentavos");
+  inteiroNaoNegativo(p.dividendosCentavos, "parametros.dividendosCentavos");
+  inteiroNaoNegativo(p.trocoCentavos, "parametros.trocoCentavos");
+
+  p.ajustes.forEach((a, i) => inteiroNaoNegativo(a.valorCentavos, `parametros.ajustes[${i}].valorCentavos`));
+  const r = input.resultado;
+  r.linhas.forEach((l, i) => inteiroNaoNegativo(l.valor_centavos, `resultado.linhas[${i}].valor_centavos`));
+  r.porAlvo.forEach((a, i) => {
+    inteiroNaoNegativo(a.aporteCentavos, `resultado.porAlvo[${i}].aporteCentavos`);
+    inteiroNaoNegativo(a.percentualAntesBps, `resultado.porAlvo[${i}].percentualAntesBps`);
+    inteiroNaoNegativo(a.percentualDepoisBps, `resultado.porAlvo[${i}].percentualDepoisBps`);
+  });
+  r.porCategoria.forEach((c, i) => {
+    inteiroNaoNegativo(c.aporteCentavos, `resultado.porCategoria[${i}].aporteCentavos`);
+    inteiroNaoNegativo(c.percentualAntesBps, `resultado.porCategoria[${i}].percentualAntesBps`);
+    inteiroNaoNegativo(c.percentualDepoisBps, `resultado.porCategoria[${i}].percentualDepoisBps`);
+  });
+  inteiroNaoNegativo(r.trocoCentavos, "resultado.trocoCentavos");
+
+  const valorTotalCentavos = inteiroNaoNegativo(
+    input.valorTotalCentavos ??
+      p.valorAporteCentavos + (p.incluirDividendos ? p.dividendosCentavos : 0) + (p.incluirTroco ? p.trocoCentavos : 0),
+    "valorTotalCentavos",
+  );
+
+  const sessao = await prisma.sessao_import.findUnique({ where: { id: input.sessaoImportId } });
+  if (!sessao) {
+    throw new Error("salvarSimulacao: sessão de import não encontrada.");
+  }
+
+  const criada = await prisma.simulacao_aporte.create({
+    data: {
+      nome,
+      sessao_import_id: sessao.id,
+      valor_total_centavos: valorTotalCentavos,
+      parametros: JSON.stringify(p),
+      resultado: JSON.stringify(input.resultado),
+    },
+  });
+  return { id: criada.id };
+}
+
+type LinhaSimulacaoDb = {
+  id: string;
+  nome: string;
+  sessao_import_id: string;
+  valor_total_centavos: number;
+  criado_em: Date;
+  sessao_import: { mes_referencia: string; status: string };
+};
+
+function paraResumo(l: LinhaSimulacaoDb): SimulacaoResumo {
+  return {
+    id: l.id,
+    nome: l.nome,
+    criadoEm: l.criado_em,
+    sessaoImportId: l.sessao_import_id,
+    mesReferencia: l.sessao_import.mes_referencia,
+    valorTotalCentavos: l.valor_total_centavos,
+    sessaoAindaVigente: l.sessao_import.status === "VIGENTE",
+  };
+}
+
+/** Simulações salvas, mais recentes primeiro. `sessaoAindaVigente` = a sessão de origem ainda é VIGENTE. */
+export async function listarSimulacoes(): Promise<SimulacaoResumo[]> {
+  const linhas = await prisma.simulacao_aporte.findMany({
+    include: { sessao_import: { select: { mes_referencia: true, status: true } } },
+    orderBy: [{ criado_em: "desc" }, { id: "desc" }],
+  });
+  return linhas.map(paraResumo);
+}
+
+/**
+ * Reabre uma simulação: devolve os números GRAVADOS (nunca recalcula) e
+ * `sessaoAindaVigente` (aviso na UI se a sessão foi substituída). `null` se
+ * o id não existe.
+ */
+export async function obterSimulacao(id: string): Promise<SimulacaoCompleta | null> {
+  const linha = await prisma.simulacao_aporte.findUnique({
+    where: { id },
+    include: { sessao_import: { select: { mes_referencia: true, status: true } } },
+  });
+  if (!linha) return null;
+  return {
+    ...paraResumo(linha),
+    parametros: JSON.parse(linha.parametros) as ParametrosSimulacao,
+    resultado: JSON.parse(linha.resultado) as ResultadoSimulacao,
+  };
+}
+
+/** Exclusão física permitida (não é dado de auditoria); retorna o snapshot completo para o "Desfazer". */
+export async function excluirSimulacao(id: string): Promise<{ snapshot: SnapshotSimulacao }> {
+  const linha = await prisma.simulacao_aporte.findUnique({ where: { id } });
+  if (!linha) {
+    throw new Error("excluirSimulacao: simulação não encontrada.");
+  }
+  await prisma.simulacao_aporte.delete({ where: { id } });
+  return {
+    snapshot: {
+      id: linha.id,
+      nome: linha.nome,
+      sessaoImportId: linha.sessao_import_id,
+      valorTotalCentavos: linha.valor_total_centavos,
+      parametros: linha.parametros,
+      resultado: linha.resultado,
+      criadoEm: linha.criado_em.toISOString(),
+    },
+  };
+}
+
+/** Recria a simulação excluída com os mesmos campos (id e data originais). Falha se o id já existe. */
+export async function restaurarSimulacao(snapshot: SnapshotSimulacao): Promise<{ id: string }> {
+  const nome = validarNomeSimulacao(snapshot.nome);
+  const [existente, sessao] = await Promise.all([
+    prisma.simulacao_aporte.findUnique({ where: { id: snapshot.id } }),
+    prisma.sessao_import.findUnique({ where: { id: snapshot.sessaoImportId } }),
+  ]);
+  if (existente) {
+    throw new Error("Não foi possível desfazer: a simulação já existe.");
+  }
+  if (!sessao) {
+    throw new Error("Não foi possível desfazer: a sessão de import da simulação não existe mais.");
+  }
+  const criada = await prisma.simulacao_aporte.create({
+    data: {
+      id: snapshot.id,
+      nome,
+      sessao_import_id: snapshot.sessaoImportId,
+      valor_total_centavos: snapshot.valorTotalCentavos,
+      parametros: snapshot.parametros,
+      resultado: snapshot.resultado,
+      criado_em: new Date(snapshot.criadoEm),
+    },
+  });
+  return { id: criada.id };
+}
+
+export interface GerarListaComprasOutput {
+  /** Texto copiável (para a área de transferência). */
+  texto: string;
+  /** CSV (`;`, BOM UTF-8) — soma das linhas = total do aporte. */
+  csv: string;
+  lista: ListaCompras;
+}
+
+/**
+ * Lista de compras do aporte (FR-034). `ativosPorAlvo` = ativos VINCULADOS
+ * (status único) a cada alvo, CSV da sessão vigente + manuais ativas, em
+ * ordem alfabética; alvo com vários ativos lista os candidatos sem escolher.
+ */
+export async function gerarListaCompras(linhas: LinhaAporte[]): Promise<GerarListaComprasOutput> {
+  const { itens } = await carregarStatusItens();
+  const ativosPorAlvo: Record<string, string[]> = {};
+  for (const item of itens) {
+    if (item.status.status !== "VINCULADO" || item.alvoId === null) continue;
+    (ativosPorAlvo[item.alvoId] ??= []).push(item.chave);
+  }
+  for (const chaves of Object.values(ativosPorAlvo)) {
+    chaves.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  }
+  const lista = montarListaCompras(linhas, ativosPorAlvo);
+  return { texto: listaComprasParaTexto(lista), csv: listaComprasParaCsv(lista), lista };
 }

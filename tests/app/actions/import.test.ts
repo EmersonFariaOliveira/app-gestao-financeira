@@ -175,6 +175,7 @@ describe("actions/import", () => {
         ok: true,
         sessaoId: "sessao-1",
         pendenciasVinculo: [],
+        qtdPendenciasTotal: 0,
         incrementosAmbiguosNaoAlocadosCentavos: 0,
       });
 
@@ -190,6 +191,7 @@ describe("actions/import", () => {
         ok: true,
         sessaoId: "sessao-1",
         pendenciasVinculo: [],
+        qtdPendenciasTotal: 0,
         incrementosAmbiguosNaoAlocadosCentavos: 0,
       });
 
@@ -206,6 +208,7 @@ describe("actions/import", () => {
           ok: true,
           sessaoId: "sessao-1",
           pendenciasVinculo: [],
+        qtdPendenciasTotal: 0,
           incrementosAmbiguosNaoAlocadosCentavos: 0,
         });
       });

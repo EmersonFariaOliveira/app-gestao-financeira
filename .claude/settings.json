@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "command": "echo '{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\",\"additionalContext\":\"Lembrete: se este for um pedido direto de feature/bug (fora do fluxo speckit), acione mapeador-escopo antes de editar arquivos ou delegar a um especialista. Se for bug de tela que o usuario nao sabe localizar no codigo, acione investigador-browser primeiro.\"}}'"
+          }
+        ]
+      }
+    ]
+  }
+}

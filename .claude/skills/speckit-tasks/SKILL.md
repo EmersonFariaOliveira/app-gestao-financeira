@@ -87,6 +87,16 @@ You **MUST** consider the user input before proceeding (if not empty).
    - Final Phase: Polish & cross-cutting concerns
    - All tasks must follow the strict checklist format (see Task Generation Rules below)
    - Clear file paths for each task
+   - **Layer/subagent annotation (project-specific rule)**: annotate each task with
+     the suggested subagent in brackets — `[especialista-csv]`, `[calculista-aporte]`,
+     `[arquiteto-dados]` or `[desenvolvedor-ui]` (e.g. `- [ ] T012 [P] [US1]
+     [calculista-aporte] Implement priority queue in src/core/motor/fila.ts`).
+     Before annotating, delegate to `mapeador-escopo` (passing the plan's scope)
+     to get the file → owner mapping instead of exploring with Glob/Grep in the
+     main thread. Ownership by path: `src/parser/**` → especialista-csv;
+     `src/core/**` → calculista-aporte; `prisma/**`, `src/db/**`,
+     `src/services/**` → arquiteto-dados; `src/app/**`, `src/components/**`,
+     `src/hooks/**` → desenvolvedor-ui
    - Dependencies section showing story completion order
    - Parallel execution examples per story
    - Implementation strategy section (MVP first, incremental delivery)

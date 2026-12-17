@@ -41,6 +41,7 @@ export function calcularAporte(input: EntradaMotor): ResultadoMotor {
     divisaoBase,
     input.cotacoes,
     filaOrdenada,
+    input.aporteMinimoCentavos,
   );
 
   // Regra 8 (números apenas — a banda visual é responsabilidade da UI).

@@ -387,7 +387,7 @@ export default function ImportPage() {
     setFaseConfirmacao("sucesso");
     if (resp.data.pendenciasVinculo.length > 0) {
       toast.success(
-        `Import confirmado. ${resp.data.pendenciasVinculo.length} ativo(s) novo(s) aguardando vínculo.`,
+        `Import confirmado. ${resp.data.qtdPendenciasTotal} ativo(s) aguardando vínculo.`,
       );
     } else {
       toast.success("Import confirmado com sucesso.");
@@ -853,12 +853,12 @@ export default function ImportPage() {
               <CardContent className="text-sm">
                 {resultadoConfirmacao.pendenciasVinculo.length > 0 ? (
                   <p>
-                    {resultadoConfirmacao.pendenciasVinculo.length} ativo(s) novo(s) sem
-                    vínculo:{" "}
+                    {resultadoConfirmacao.qtdPendenciasTotal} ativo(s) aguardando
+                    vínculo (novos neste import:{" "}
                     <span className="text-muted-foreground">
                       {resultadoConfirmacao.pendenciasVinculo.join(", ")}
                     </span>
-                    . Vincule antes de calcular o aporte.
+                    ). Vincule antes de calcular o aporte.
                   </p>
                 ) : (
                   <p className="text-muted-foreground">

@@ -19,8 +19,12 @@
  * pista — sempre acompanhada de ícone + rótulo textual explícito. Uma visão
  * em tabela é oferecida como alternativa/complemento (acessibilidade).
  */
+import { useState } from "react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 
+import { formatPp } from "@/components/painel/formato";
+import { Ajuda, TEXTO_AJUDA } from "@/components/ui/ajuda";
+import { Button } from "@/components/ui/button";
 import { CHART_COLORS } from "@/components/charts/chart-colors";
 import {
   SortableTableHead,
@@ -90,21 +94,40 @@ function LinhaBarra({ item }: { item: AlocacaoPorAlvo }) {
           ({formatCentavosParaReais(item.valorAtualCentavos)})
         </span>
         <span>Alvo: {formatBps(item.percentualAlvoBps)}</span>
-        <span>Desvio: {formatBps(item.desvioBps)}</span>
+        <span>Desvio: {formatPp(item.desvioBps)}</span>
       </div>
     </div>
   );
 }
 
-export function AlocacaoAtualVsAlvo({ alocacao }: { alocacao: AlocacaoPorAlvo[] }) {
+export function AlocacaoAtualVsAlvo({
+  alocacao,
+  filtroAlvoId = null,
+  onLimparFiltro,
+}: {
+  alocacao: AlocacaoPorAlvo[];
+  /** Filtro vindo de "Atenção agora" (estado no cliente, controlado pela página). */
+  filtroAlvoId?: string | null;
+  onLimparFiltro?: () => void;
+}) {
+  const [busca, setBusca] = useState("");
+  const termo = busca.trim().toLocaleLowerCase("pt-BR");
+  const visiveis = alocacao.filter(
+    (i) =>
+      (filtroAlvoId === null || i.alvoId === filtroAlvoId) &&
+      (termo === "" ||
+        i.nomeAlvo.toLocaleLowerCase("pt-BR").includes(termo) ||
+        (i.ativos ?? []).some((a) => a.toLocaleLowerCase("pt-BR").includes(termo))),
+  );
   // Hook chamado incondicionalmente (regra dos hooks), antes do early return
   // abaixo — aceita array vazio sem problema. "Status" fica fora por ser um
   // badge (booleano derivado do desvio), sem valor estável de ordenação
   // adicional ao que "Desvio" já oferece.
-  const alocacaoOrdenada = useSortableRows(alocacao, {
+  const alocacaoOrdenada = useSortableRows(visiveis, {
     nomeAlvo: (i) => i.nomeAlvo,
     percentualAtualBps: (i) => i.percentualAtualBps,
     percentualAlvoBps: (i) => i.percentualAlvoBps,
+    valorAtualCentavos: (i) => i.valorAtualCentavos,
     desvioBps: (i) => i.desvioBps,
   });
 
@@ -126,13 +149,45 @@ export function AlocacaoAtualVsAlvo({ alocacao }: { alocacao: AlocacaoPorAlvo[] 
         <TabsTrigger value="barras">Barras</TabsTrigger>
         <TabsTrigger value="tabela">Tabela</TabsTrigger>
       </TabsList>
+      <div className="flex flex-wrap items-center gap-2 pt-4">
+        <label className="flex items-center gap-2 text-sm">
+          <span>Buscar alvo ou ativo</span>
+          <input
+            type="search"
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            className="h-8 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          />
+        </label>
+        {filtroAlvoId !== null && onLimparFiltro && (
+          <Button variant="ghost" size="sm" onClick={onLimparFiltro}>
+            Limpar filtro
+          </Button>
+        )}
+      </div>
+      {visiveis.length === 0 && (
+        <p className="pt-4 text-sm text-muted-foreground">Nenhum alvo corresponde ao filtro.</p>
+      )}
       <TabsContent value="barras" className="flex flex-col gap-4 pt-4">
-        {alocacao.map((item) => (
+        {visiveis.map((item) => (
           <LinhaBarra key={item.alvoId} item={item} />
         ))}
       </TabsContent>
       <TabsContent value="tabela" className="pt-4">
-        <Table>
+        <div className="flex flex-col gap-3 md:hidden">
+          {alocacaoOrdenada.sortedRows.map((item) => (
+            <div key={item.alvoId} className="flex flex-col gap-1 rounded-lg border border-border p-3 text-sm">
+              <span className="font-medium">{item.nomeAlvo}</span>
+              <span>
+                Atual: {formatBps(item.percentualAtualBps)} ({formatCentavosParaReais(item.valorAtualCentavos)}) ·
+                Alvo: {formatBps(item.percentualAlvoBps)}
+              </span>
+              <span>Desvio: {formatPp(item.desvioBps)}</span>
+              <StatusBadge dentroDaBanda={item.dentroDaBanda} />
+            </div>
+          ))}
+        </div>
+        <Table className="hidden md:table">
           <TableHeader>
             <TableRow>
               <SortableTableHead
@@ -154,12 +209,20 @@ export function AlocacaoAtualVsAlvo({ alocacao }: { alocacao: AlocacaoPorAlvo[] 
                 % alvo
               </SortableTableHead>
               <SortableTableHead
+                sortDirection={alocacaoOrdenada.sortDirectionFor("valorAtualCentavos")}
+                onSort={() => alocacaoOrdenada.toggleSort("valorAtualCentavos")}
+              >
+                Valor
+              </SortableTableHead>
+              <SortableTableHead
                 sortDirection={alocacaoOrdenada.sortDirectionFor("desvioBps")}
                 onSort={() => alocacaoOrdenada.toggleSort("desvioBps")}
               >
-                Desvio
+                Desvio <Ajuda texto={TEXTO_AJUDA.desvio} rotulo="Ajuda: desvio" />
               </SortableTableHead>
-              <TableHead>Status</TableHead>
+              <TableHead>
+                Status <Ajuda texto={TEXTO_AJUDA.banda} rotulo="Ajuda: banda de tolerância" />
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -168,7 +231,8 @@ export function AlocacaoAtualVsAlvo({ alocacao }: { alocacao: AlocacaoPorAlvo[] 
                 <TableCell>{item.nomeAlvo}</TableCell>
                 <TableCell>{formatBps(item.percentualAtualBps)}</TableCell>
                 <TableCell>{formatBps(item.percentualAlvoBps)}</TableCell>
-                <TableCell>{formatBps(item.desvioBps)}</TableCell>
+                <TableCell>{formatCentavosParaReais(item.valorAtualCentavos)}</TableCell>
+                <TableCell>{formatPp(item.desvioBps)}</TableCell>
                 <TableCell>
                   <StatusBadge dentroDaBanda={item.dentroDaBanda} />
                 </TableCell>
