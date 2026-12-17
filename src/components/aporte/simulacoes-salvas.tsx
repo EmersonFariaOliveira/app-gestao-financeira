@@ -18,6 +18,7 @@ import {
   SimulacaoTabelas,
   type LinhaPorAlvo,
 } from "@/components/aporte/simulacao-tabelas";
+import { CompararSimulacoes } from "@/components/aporte/comparar-simulacoes";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -48,6 +49,25 @@ export function SimulacoesSalvas({ refreshKey }: { refreshKey: number }) {
   const [erro, setErro] = useState<string | null>(null);
   const [aberta, setAberta] = useState<SimulacaoCompleta | null>(null);
   const [excluindo, setExcluindo] = useState<SimulacaoResumo | null>(null);
+  const [marcadas, setMarcadas] = useState<string[]>([]);
+  const [comparacao, setComparacao] = useState<[SimulacaoCompleta, SimulacaoCompleta] | null>(
+    null,
+  );
+
+  function alternarMarca(id: string) {
+    setMarcadas((atual) =>
+      atual.includes(id) ? atual.filter((x) => x !== id) : [...atual, id].slice(-2),
+    );
+  }
+
+  async function comparar() {
+    const [ra, rb] = await Promise.all(marcadas.map((id) => obterSimulacao(id)));
+    if (!ra?.ok || !rb?.ok) {
+      toast.error((!ra?.ok ? ra?.erro : rb?.ok === false ? rb.erro : undefined) ?? "Erro ao comparar.");
+      return;
+    }
+    setComparacao([ra.data, rb.data]);
+  }
 
   const carregar = useCallback(async () => {
     const resp = await listarSimulacoes();
@@ -130,6 +150,12 @@ export function SimulacoesSalvas({ refreshKey }: { refreshKey: number }) {
           <ul className="flex flex-col divide-y">
             {itens.map((s) => (
               <li key={s.id} className="flex flex-wrap items-center gap-3 py-2 text-sm">
+                <input
+                  type="checkbox"
+                  aria-label={`Selecionar ${s.nome} para comparar`}
+                  checked={marcadas.includes(s.id)}
+                  onChange={() => alternarMarca(s.id)}
+                />
                 <div className="flex-1">
                   <p className="font-medium">{s.nome}</p>
                   <p className="text-xs text-muted-foreground">
@@ -147,7 +173,37 @@ export function SimulacoesSalvas({ refreshKey }: { refreshKey: number }) {
             ))}
           </ul>
         )}
+        {itens.length >= 2 && (
+          <div className="mt-3 flex items-center gap-3 text-sm">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={marcadas.length !== 2}
+              onClick={() => void comparar()}
+            >
+              Comparar selecionadas
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              Marque duas simulações para compará-las lado a lado.
+            </span>
+          </div>
+        )}
       </CardContent>
+
+      <Dialog open={comparacao !== null} onOpenChange={(o) => !o && setComparacao(null)}>
+        <DialogContent className="sm:max-w-5xl">
+          <DialogHeader>
+            <DialogTitle>Comparar simulações</DialogTitle>
+            <DialogDescription>
+              Números gravados, sem recálculo. Diferença = B − A.
+            </DialogDescription>
+          </DialogHeader>
+          {comparacao && <CompararSimulacoes a={comparacao[0]} b={comparacao[1]} />}
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" />}>Fechar</DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={aberta !== null} onOpenChange={(o) => !o && setAberta(null)}>
         <DialogContent className="sm:max-w-3xl">
