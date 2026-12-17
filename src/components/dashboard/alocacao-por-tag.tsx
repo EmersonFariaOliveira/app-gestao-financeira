@@ -18,8 +18,11 @@
  * Nenhum cálculo acontece aqui — `AlocacaoPorTag` já chega pronta de
  * `dashboard-service.ts` (`dadosDashboard().alocacaoPorTag`).
  */
+import { useState } from "react";
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 
+import { formatPp } from "@/components/painel/formato";
+import { Ajuda, TEXTO_AJUDA } from "@/components/ui/ajuda";
 import { CHART_COLORS } from "@/components/charts/chart-colors";
 import {
   SortableTableHead,
@@ -95,13 +98,16 @@ function LinhaBarra({ item }: { item: AlocacaoPorTagDto }) {
           ({formatCentavosParaReais(item.valorAtualCentavos)})
         </span>
         <span>Alvo: {formatBps(item.percentualAlvoBps)}</span>
-        <span>Desvio: {formatBps(item.desvioBps)}</span>
+        <span>Desvio: {formatPp(item.desvioBps)}</span>
       </div>
     </div>
   );
 }
 
-export function AlocacaoPorTag({ alocacaoPorTag }: { alocacaoPorTag: AlocacaoPorTagDto[] }) {
+export function AlocacaoPorTag({ alocacaoPorTag: todas }: { alocacaoPorTag: AlocacaoPorTagDto[] }) {
+  const [busca, setBusca] = useState("");
+  const termo = busca.trim().toLocaleLowerCase("pt-BR");
+  const alocacaoPorTag = todas.filter((i) => termo === "" || i.tag.toLocaleLowerCase("pt-BR").includes(termo));
   // Hook chamado incondicionalmente (regra dos hooks), antes do early return
   // abaixo — aceita array vazio sem problema.
   const alocacaoOrdenada = useSortableRows(alocacaoPorTag, {
@@ -109,10 +115,11 @@ export function AlocacaoPorTag({ alocacaoPorTag }: { alocacaoPorTag: AlocacaoPor
     qtdAlvos: (i) => i.qtdAlvos,
     percentualAtualBps: (i) => i.percentualAtualBps,
     percentualAlvoBps: (i) => i.percentualAlvoBps,
+    valorAtualCentavos: (i) => i.valorAtualCentavos,
     desvioBps: (i) => i.desvioBps,
   });
 
-  if (alocacaoPorTag.length === 0) {
+  if (todas.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
         Nenhum alvo vigente cadastrado — cadastre a carteira alvo em{" "}
@@ -130,13 +137,37 @@ export function AlocacaoPorTag({ alocacaoPorTag }: { alocacaoPorTag: AlocacaoPor
         <TabsTrigger value="barras">Barras</TabsTrigger>
         <TabsTrigger value="tabela">Tabela</TabsTrigger>
       </TabsList>
+      <div className="pt-4">
+        <label className="flex items-center gap-2 text-sm">
+          <span>Buscar tag</span>
+          <input
+            type="search"
+            value={busca}
+            onChange={(e) => setBusca(e.target.value)}
+            className="h-8 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          />
+        </label>
+      </div>
       <TabsContent value="barras" className="flex flex-col gap-4 pt-4">
         {alocacaoPorTag.map((item) => (
           <LinhaBarra key={item.tag} item={item} />
         ))}
       </TabsContent>
       <TabsContent value="tabela" className="pt-4">
-        <Table>
+        <div className="flex flex-col gap-3 md:hidden">
+          {alocacaoOrdenada.sortedRows.map((item) => (
+            <div key={item.tag} className="flex flex-col gap-1 rounded-lg border border-border p-3 text-sm">
+              <TagBadge tag={item.tag} />
+              <span>
+                Atual: {formatBps(item.percentualAtualBps)} ({formatCentavosParaReais(item.valorAtualCentavos)}) ·
+                Alvo: {formatBps(item.percentualAlvoBps)}
+              </span>
+              <span>Desvio: {formatPp(item.desvioBps)}</span>
+              <StatusBadge dentroDaBanda={item.dentroDaBanda} />
+            </div>
+          ))}
+        </div>
+        <Table className="hidden md:table">
           <TableHeader>
             <TableRow>
               <SortableTableHead
@@ -164,12 +195,20 @@ export function AlocacaoPorTag({ alocacaoPorTag }: { alocacaoPorTag: AlocacaoPor
                 % alvo
               </SortableTableHead>
               <SortableTableHead
+                sortDirection={alocacaoOrdenada.sortDirectionFor("valorAtualCentavos")}
+                onSort={() => alocacaoOrdenada.toggleSort("valorAtualCentavos")}
+              >
+                Valor
+              </SortableTableHead>
+              <SortableTableHead
                 sortDirection={alocacaoOrdenada.sortDirectionFor("desvioBps")}
                 onSort={() => alocacaoOrdenada.toggleSort("desvioBps")}
               >
-                Desvio
+                Desvio <Ajuda texto={TEXTO_AJUDA.desvio} rotulo="Ajuda: desvio" />
               </SortableTableHead>
-              <TableHead>Status</TableHead>
+              <TableHead>
+                Status <Ajuda texto={TEXTO_AJUDA.banda} rotulo="Ajuda: banda de tolerância" />
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -181,7 +220,8 @@ export function AlocacaoPorTag({ alocacaoPorTag }: { alocacaoPorTag: AlocacaoPor
                 <TableCell>{item.qtdAlvos}</TableCell>
                 <TableCell>{formatBps(item.percentualAtualBps)}</TableCell>
                 <TableCell>{formatBps(item.percentualAlvoBps)}</TableCell>
-                <TableCell>{formatBps(item.desvioBps)}</TableCell>
+                <TableCell>{formatCentavosParaReais(item.valorAtualCentavos)}</TableCell>
+                <TableCell>{formatPp(item.desvioBps)}</TableCell>
                 <TableCell>
                   <StatusBadge dentroDaBanda={item.dentroDaBanda} />
                 </TableCell>

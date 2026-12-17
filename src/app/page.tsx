@@ -16,7 +16,11 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AlertTriangle, Calculator, TrendingUp, Upload } from "lucide-react";
 
-import { dadosDashboard } from "@/app/actions/dashboard";
+import { carregarPainel, dadosDashboard } from "@/app/actions/dashboard";
+import { AtencaoAgora } from "@/components/painel/atencao-agora";
+import { AvisosConsistencia } from "@/components/painel/avisos-consistencia";
+import { ChecklistMensal } from "@/components/painel/checklist-mensal";
+import { Ajuda, TEXTO_AJUDA } from "@/components/ui/ajuda";
 import { AlocacaoAtualVsAlvo } from "@/components/dashboard/alocacao-atual-vs-alvo";
 import { AlocacaoPorTag } from "@/components/dashboard/alocacao-por-tag";
 import { Button } from "@/components/ui/button";
@@ -39,6 +43,7 @@ import {
 import { formatCentavosParaReais } from "@/core/money";
 import { useSortableRows } from "@/hooks/use-sortable-rows";
 import type { DadosDashboardOutput } from "@/services/dashboard-service";
+import type { PainelOutput } from "@/services/painel-service";
 
 type FaseCarregamento = "carregando" | "erro" | "pronto";
 
@@ -54,6 +59,8 @@ export default function DashboardPage() {
   const [fase, setFase] = useState<FaseCarregamento>("carregando");
   const [erro, setErro] = useState<string | null>(null);
   const [dados, setDados] = useState<DadosDashboardOutput | null>(null);
+  const [painel, setPainel] = useState<PainelOutput | null>(null);
+  const [filtroAlvoId, setFiltroAlvoId] = useState<string | null>(null);
 
   // Hooks chamados incondicionalmente (regra dos hooks), com fallback `[]`
   // antes de `dados` carregar / quando `dados.vazio` (DashboardVazio não tem
@@ -81,8 +88,18 @@ export default function DashboardPage() {
   useEffect(() => {
     let cancelado = false;
     (async () => {
-      const resp = await dadosDashboard();
+      // Uma única leitura: o painel já carrega o `dashboard`. Só se o painel
+      // falhar caímos para `dadosDashboard()` para não perder a tela.
+      const respPainel = await carregarPainel();
       if (cancelado) return;
+      let resp: Awaited<ReturnType<typeof dadosDashboard>>;
+      if (respPainel.ok) {
+        setPainel(respPainel.data);
+        resp = { ok: true, data: respPainel.data.dashboard };
+      } else {
+        resp = await dadosDashboard();
+        if (cancelado) return;
+      }
       if (!resp.ok) {
         setErro(resp.erro);
         setFase("erro");
@@ -147,12 +164,16 @@ export default function DashboardPage() {
     <div className="flex flex-col gap-6">
       <Cabecalho />
 
+      {painel && <ChecklistMensal checklist={painel.checklist} mesRef={painel.sessao?.mesRef} />}
+      {painel && <AvisosConsistencia avisos={painel.avisos} />}
+
       {dados.qtdPendencias > 0 && (
         <Card className="border-destructive/40">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-destructive">
               <AlertTriangle className="size-5" />
               {dados.qtdPendencias} ativo(s) pendente(s) de vínculo
+              <Ajuda texto={TEXTO_AJUDA.pendente} rotulo="Ajuda: pendente de vínculo" />
             </CardTitle>
             <CardDescription>
               Ativos novos do último import ainda não foram vinculados a um alvo. A
@@ -214,17 +235,36 @@ export default function DashboardPage() {
         </CardFooter>
       </Card>
 
+      {painel && (
+        <AtencaoAgora
+          atencao={painel.atencao}
+          filtroAlvoId={filtroAlvoId}
+          onFiltrar={setFiltroAlvoId}
+          onLimpar={() => setFiltroAlvoId(null)}
+        />
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>Alocação atual vs. alvo</CardTitle>
           <CardDescription>
             Percentual de cada alvo sobre o patrimônio na carteira alvo, comparado ao
             percentual definido em /alvos. Banda de tolerância:{" "}
-            {(dados.bandaToleranciaBps / 100).toFixed(2)} p.p.
+            {(dados.bandaToleranciaBps / 100).toFixed(2)} p.p.{" "}
+            <Ajuda texto={TEXTO_AJUDA.banda} rotulo="Ajuda: banda de tolerância" />
           </CardDescription>
+          <p className="text-sm" data-testid="base-calculo">
+            {painel?.baseCalculo.descricao ??
+              `Percentuais sobre ${formatCentavosParaReais(dados.patrimonioNaCarteiraCentavos)} na carteira alvo.`}{" "}
+            · Posições de {formatarData(dados.dataExport)}
+          </p>
         </CardHeader>
         <CardContent>
-          <AlocacaoAtualVsAlvo alocacao={dados.alocacao} />
+          <AlocacaoAtualVsAlvo
+            alocacao={dados.alocacao}
+            filtroAlvoId={filtroAlvoId}
+            onLimparFiltro={() => setFiltroAlvoId(null)}
+          />
         </CardContent>
       </Card>
 
