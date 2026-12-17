@@ -151,6 +151,15 @@ async function contarAtivosPorAlvoId(alvoIds: string[]): Promise<Map<string, num
     if (!v.alvo_id) continue;
     contagem.set(v.alvo_id, (contagem.get(v.alvo_id) ?? 0) + 1);
   }
+  // Posições manuais ativas vinculadas também contam como "ativos vinculados".
+  const manuais = await prisma.posicao_manual.findMany({
+    where: { alvo_id: { in: alvoIds }, ativo: true },
+    select: { alvo_id: true },
+  });
+  for (const m of manuais) {
+    if (!m.alvo_id) continue;
+    contagem.set(m.alvo_id, (contagem.get(m.alvo_id) ?? 0) + 1);
+  }
   return contagem;
 }
 
@@ -289,7 +298,7 @@ export async function removerAlvo(alvoId: string): Promise<AlvoDto> {
  * vigência e precisam ser fechados junto) e clona cada um deles numa nova
  * vigência aberta (mesmo nome/percentual/`ativo`, novo id, `vigencia_inicio
  * = agora`, `vigencia_fim = null`). Na mesma transação, re-aponta todo
- * `ativo_mapeado.alvo_id` que apontava para um alvo antigo (agora fechado)
+ * `ativo_mapeado.alvo_id` e `posicao_manual.alvo_id` que apontava para um alvo antigo (agora fechado)
  * para o clone correspondente — a correspondência é feita 1:1 pelo id
  * original capturado no momento da clonagem, o que é estritamente
  * equivalente a "casar pelo nome" (cada clone nasce com o MESMO `nome` do
@@ -327,8 +336,15 @@ export async function novaVigencia(): Promise<{ alvos: AlvoDto[] }> {
       clonesCriados.push(clone);
 
       // Re-aponta os vínculos que apontavam para o alvo antigo (id original,
-      // capturado antes do fechamento) para o clone correspondente.
+      // capturado antes do fechamento) para o clone correspondente. Vale tanto
+      // para ativos importados (ativo_mapeado) quanto para posições manuais
+      // (posicao_manual); sem isso o Dashboard (que agrega pelo id do alvo
+      // vigente) ignora as posições manuais, embora elas somem no total.
       await tx.ativo_mapeado.updateMany({
+        where: { alvo_id: alvoAntigo.id },
+        data: { alvo_id: clone.id },
+      });
+      await tx.posicao_manual.updateMany({
         where: { alvo_id: alvoAntigo.id },
         data: { alvo_id: clone.id },
       });

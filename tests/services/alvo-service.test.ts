@@ -22,6 +22,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 let tmpDir: string;
 let prisma: typeof import("@/db/client")["prisma"];
 let alvoService: typeof import("@/services/alvo-service");
+let dashboardService: typeof import("@/services/dashboard-service");
 
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "alvo-service-test-"));
@@ -43,6 +44,7 @@ beforeAll(async () => {
   const dbModule = await import("@/db/client");
   prisma = dbModule.prisma;
   alvoService = await import("@/services/alvo-service");
+  dashboardService = await import("@/services/dashboard-service");
 }, 30_000);
 
 afterAll(async () => {
@@ -55,6 +57,8 @@ async function resetDb() {
   await prisma.dividendo.deleteMany();
   await prisma.aporte.deleteMany();
   await prisma.posicao.deleteMany();
+  await prisma.posicao_manual_valor.deleteMany();
+  await prisma.posicao_manual.deleteMany();
   await prisma.ativo_mapeado.deleteMany();
   await prisma.sessao_import.deleteMany();
   await prisma.alvo.deleteMany();
@@ -240,6 +244,82 @@ describe("alvo-service", () => {
       // nenhum vínculo, o clone tem o vínculo migrado.
       expect(await alvoService.ativosPorAlvo(acoes.id)).toEqual([]);
       expect(await alvoService.ativosPorAlvo(cloneAcoes.id)).toEqual(["PRIO3"]);
+    });
+
+    it("CRÍTICO: posicao_manual vinculada é reapontada ao clone vigente; sem vínculo/fora_da_carteira/reserva_emergencia permanecem intactas; Dashboard atribui o valor ao alvo certo e a soma fecha", async () => {
+      const bitcoin = await alvoService.criarAlvo({ nome: "BITCOIN", percentualAlvoBps: 4000, tag: "CRIPTO" });
+      const cdb = await alvoService.criarAlvo({ nome: "CDB", percentualAlvoBps: 6000, tag: "RF" });
+
+      const sessao = await prisma.sessao_import.create({
+        data: {
+          mes_referencia: "2026-07",
+          data_export: new Date("2026-07-28"),
+          status: "VIGENTE",
+          instituicoes: JSON.stringify(["Itaú"]),
+        },
+      });
+
+      const criarManual = async (
+        chave: string,
+        dados: { alvo_id?: string; fora_da_carteira?: boolean; reserva_emergencia?: boolean },
+        valorCentavos: number,
+      ) => {
+        const p = await prisma.posicao_manual.create({
+          data: { chave_manual: chave, instituicao: "Itaú", descricao: chave, ...dados },
+        });
+        await prisma.posicao_manual_valor.create({
+          data: {
+            posicao_manual_id: p.id,
+            sessao_import_id: sessao.id,
+            valor_investido_centavos: valorCentavos,
+            valor_atual_centavos: valorCentavos,
+          },
+        });
+        return p;
+      };
+
+      const btc = await criarManual("BTC", { alvo_id: bitcoin.id }, 1_000_000);
+      const cdbCaixa = await criarManual("CDB-CAIXA", { alvo_id: cdb.id }, 1_397_125);
+      const pendente = await criarManual("PENDENTE", {}, 10_000);
+      const fora = await criarManual("FORA", { fora_da_carteira: true }, 20_000);
+      const reserva = await criarManual("RESERVA", { reserva_emergencia: true }, 30_000);
+
+      // Antes: contagem do alvo já inclui a posição manual vinculada.
+      const antes = await alvoService.listarAlvos();
+      expect(antes.alvos.find((a) => a.id === bitcoin.id)?.qtdAtivosMapeados).toBe(1);
+
+      const { alvos: clones } = await alvoService.novaVigencia();
+      const cloneBitcoin = clones.find((c) => c.nome === "BITCOIN")!;
+      const cloneCdb = clones.find((c) => c.nome === "CDB")!;
+
+      const reler = (id: string) => prisma.posicao_manual.findUniqueOrThrow({ where: { id } });
+      expect((await reler(btc.id)).alvo_id).toBe(cloneBitcoin.id);
+      expect((await reler(cdbCaixa.id)).alvo_id).toBe(cloneCdb.id);
+
+      const pendenteDepois = await reler(pendente.id);
+      expect(pendenteDepois.alvo_id).toBeNull();
+      expect(pendenteDepois.fora_da_carteira).toBe(false);
+      expect(pendenteDepois.reserva_emergencia).toBe(false);
+      const foraDepois = await reler(fora.id);
+      expect(foraDepois.alvo_id).toBeNull();
+      expect(foraDepois.fora_da_carteira).toBe(true);
+      const reservaDepois = await reler(reserva.id);
+      expect(reservaDepois.alvo_id).toBeNull();
+      expect(reservaDepois.reserva_emergencia).toBe(true);
+
+      // Contagem em Carteira alvo inclui posições manuais vinculadas.
+      const depois = await alvoService.listarAlvos();
+      expect(depois.alvos.find((a) => a.id === cloneBitcoin.id)?.qtdAtivosMapeados).toBe(1);
+      expect(depois.alvos.find((a) => a.id === cloneCdb.id)?.qtdAtivosMapeados).toBe(1);
+
+      // Dashboard atribui o valor ao alvo vigente e a soma fecha com "Na carteira alvo".
+      const dados = await dashboardService.dadosDashboard();
+      if (dados.vazio) throw new Error("não deveria ser vazio");
+      expect(dados.alocacao.find((a) => a.alvoId === cloneBitcoin.id)?.valorAtualCentavos).toBe(1_000_000);
+      expect(dados.alocacao.find((a) => a.alvoId === cloneCdb.id)?.valorAtualCentavos).toBe(1_397_125);
+      expect(dados.patrimonioNaCarteiraCentavos).toBe(2_397_125);
+      const somaAlvos = dados.alocacao.reduce((acc, a) => acc + a.valorAtualCentavos, 0);
+      expect(somaAlvos).toBe(dados.patrimonioNaCarteiraCentavos);
     });
 
     it("rejeita quando não há vigência aberta para fechar", async () => {
