@@ -123,6 +123,10 @@ function BadgeManual() {
   );
 }
 
+/** FR-039: desfazer um vínculo "novo alvo" não remove o alvo criado. */
+const DESCRICAO_DESFAZER_NOVO_ALVO =
+  "Desfazer restaura o vínculo; o alvo criado continua na carteira alvo e pode ser removido em Carteira alvo.";
+
 /** Duração do toast com "Desfazer" (spec US8). */
 const DURACAO_TOAST_DESFAZER_MS = 8000;
 
@@ -298,12 +302,17 @@ export default function VinculosPage() {
   }, [carregar]);
 
   /** Toast de sucesso com "Desfazer" (8 s) que restaura o snapshot do serviço. */
-  function toastComDesfazer(mensagem: string, snapshot: SnapshotEstadoVinculo[] | undefined) {
+  function toastComDesfazer(
+    mensagem: string,
+    snapshot: SnapshotEstadoVinculo[] | undefined,
+    descricao?: string,
+  ) {
     if (!snapshot || snapshot.length === 0) {
       toast.success(mensagem);
       return;
     }
     toast.success(mensagem, {
+      description: descricao,
       duration: DURACAO_TOAST_DESFAZER_MS,
       action: {
         label: "Desfazer",
@@ -428,13 +437,18 @@ export default function VinculosPage() {
         return;
       }
       if (resp.data.ignorarNoImport) {
-        toast.success(
+        toastComDesfazer(
           resp.data.posicaoManualPendente
             ? `"${chaveExport}" marcado como ignorado — cadastre a posição manual correspondente.`
             : `"${chaveExport}" marcado como ignorado.`,
+          resp.data.snapshot,
         );
       } else {
-        toastComDesfazer(`"${chaveExport}" vinculado com sucesso.`, resp.data.snapshot);
+        toastComDesfazer(
+          `"${chaveExport}" vinculado com sucesso.`,
+          resp.data.snapshot,
+          "novoAlvo" in input ? DESCRICAO_DESFAZER_NOVO_ALVO : undefined,
+        );
       }
       await carregar();
     } finally {
@@ -454,7 +468,11 @@ export default function VinculosPage() {
         toast.error(resp.erro);
         return;
       }
-      toast.success(`"${rotulo}" vinculado com sucesso.`);
+      toastComDesfazer(
+        `"${rotulo}" vinculado com sucesso.`,
+        resp.data.snapshot,
+        "novoAlvo" in input ? DESCRICAO_DESFAZER_NOVO_ALVO : undefined,
+      );
       await carregar();
     } finally {
       setSalvandoChave(null);

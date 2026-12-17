@@ -174,6 +174,94 @@ describe("Vínculos", () => {
     expect(opts.action.label).toBe("Desfazer");
   });
 
+  it("vincular posição manual individualmente mostra toast Desfazer que chama restaurarEstadoVinculo", async () => {
+    m.listarVinculos.mockResolvedValue(vinculosBase());
+    m.listarPosicoesManuaisParaVinculo.mockResolvedValue({
+      ok: true,
+      data: {
+        ...vazioManuais,
+        pendentes: [
+          {
+            status: "PENDENTE",
+            rotuloStatus: "Pendente de vínculo",
+            posicaoManualId: "p9",
+            chaveManual: "Imóvel",
+            descricao: "Apartamento",
+            instituicao: "Manual",
+            alvoId: null,
+            nomeAlvo: null,
+            valorAtualCentavos: 100,
+          },
+        ],
+      },
+    });
+    const snapshot = [{ origem: "MANUAL", chave: "Imóvel" }];
+    m.vincularPosicaoManual.mockResolvedValue({ ok: true, data: { snapshot } });
+    m.restaurarEstadoVinculo.mockResolvedValue({ ok: true, data: { restaurados: 1 } });
+    render(<VinculosPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirmar" }));
+    await waitFor(() => expect(m.vincularPosicaoManual).toHaveBeenCalled());
+    await waitFor(() => expect(m.toastSuccess).toHaveBeenCalled());
+    const opts = m.toastSuccess.mock.calls[0][1];
+    expect(opts.duration).toBe(8000);
+    expect(opts.action.label).toBe("Desfazer");
+    opts.action.onClick();
+    await waitFor(() => expect(m.restaurarEstadoVinculo).toHaveBeenCalledWith(snapshot));
+  });
+
+  it("ignorar vínculo CSV individual mostra toast Desfazer que chama restaurarEstadoVinculo", async () => {
+    m.listarVinculos.mockResolvedValue(vinculosBase({ pendentes }));
+    const snapshot = [{ origem: "CSV", chave: "XPTO" }];
+    m.vincularAtivo.mockResolvedValue({
+      ok: true,
+      data: { ignorarNoImport: true, posicaoManualPendente: true, snapshot },
+    });
+    m.restaurarEstadoVinculo.mockResolvedValue({ ok: true, data: { restaurados: 1 } });
+    render(<VinculosPage />);
+    const botoes = await screen.findAllByRole("button", { name: /Ignorar \(substituído/ });
+    fireEvent.click(botoes[1]);
+    await waitFor(() => expect(m.vincularAtivo).toHaveBeenCalled());
+    await waitFor(() => expect(m.toastSuccess).toHaveBeenCalled());
+    const opts = m.toastSuccess.mock.calls[0][1];
+    expect(opts.duration).toBe(8000);
+    expect(opts.action.label).toBe("Desfazer");
+    opts.action.onClick();
+    await waitFor(() => expect(m.restaurarEstadoVinculo).toHaveBeenCalledWith(snapshot));
+  });
+
+  it("vínculo CSV com novo alvo explica que Desfazer mantém o alvo criado (FR-039)", async () => {
+    m.listarVinculos.mockResolvedValue(vinculosBase({ pendentes }));
+    const snapshot = [{ origem: "CSV", chave: "XPTO" }];
+    m.vincularAtivo.mockResolvedValue({
+      ok: true,
+      data: { ignorarNoImport: false, snapshot },
+    });
+    render(<VinculosPage />);
+    const selects = await screen.findAllByLabelText("Resolução");
+    fireEvent.change(selects[1], { target: { value: "novo" } });
+    fireEvent.change(await screen.findByLabelText("Nome do alvo"), { target: { value: "Novo X" } });
+    fireEvent.change(screen.getByLabelText("Percentual (%)"), { target: { value: "10" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Confirmar" })[1]);
+    await waitFor(() => expect(m.vincularAtivo).toHaveBeenCalled());
+    await waitFor(() => expect(m.toastSuccess).toHaveBeenCalled());
+    const opts = m.toastSuccess.mock.calls[0][1];
+    expect(opts.description).toContain("o alvo criado continua na carteira alvo");
+    expect(opts.action.label).toBe("Desfazer");
+  });
+
+  it("vínculo CSV individual sem snapshot não oferece Desfazer", async () => {
+    m.listarVinculos.mockResolvedValue(vinculosBase({ pendentes }));
+    m.vincularAtivo.mockResolvedValue({
+      ok: true,
+      data: { ignorarNoImport: true, posicaoManualPendente: false, snapshot: [] },
+    });
+    render(<VinculosPage />);
+    const botoes = await screen.findAllByRole("button", { name: /Ignorar \(substituído/ });
+    fireEvent.click(botoes[0]);
+    await waitFor(() => expect(m.toastSuccess).toHaveBeenCalled());
+    expect(m.toastSuccess.mock.calls[0][1]).toBeUndefined();
+  });
+
   it("'Confirmar todas as sugestões' envia só as chaves com sugestão", async () => {
     m.listarVinculos.mockResolvedValue(
       vinculosBase({ pendentes, sugestoes: { "TESOURO SELIC": sugestao } }),
