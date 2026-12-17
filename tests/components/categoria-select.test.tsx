@@ -26,4 +26,13 @@ describe("CategoriaSelect", () => {
     fireEvent.click(screen.getByRole("option", { name: /Criar/ }));
     expect(onChange).toHaveBeenCalledWith("Cripto");
   });
+  it("renderiza marcador (cor + ícone) decorativo no valor e nas opções", () => {
+    const { container } = render(
+      <CategoriaSelect categorias={cats} valor="Ações" onChange={vi.fn()} />,
+    );
+    fireEvent.focus(screen.getByRole("combobox"));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "a" } });
+    const marcadores = container.querySelectorAll('span[aria-hidden="true"] svg');
+    expect(marcadores.length).toBeGreaterThan(0);
+  });
 });

@@ -3,20 +3,10 @@
 import { useId, useMemo, useState } from "react";
 
 import { chaveCategoria } from "@/core/categoria/categoria";
-import { corParaTag } from "@/components/ui/tag-badge";
+import { MarcadorTag } from "@/components/ui/tag-badge";
 import { Input } from "@/components/ui/input";
 
 export type CategoriaOpcao = { chave: string; rotulo: string };
-
-function Bolinha({ rotulo }: { rotulo: string }) {
-  return (
-    <span
-      aria-hidden
-      className="size-2 shrink-0 rounded-full"
-      style={{ background: corParaTag(rotulo) }}
-    />
-  );
-}
 
 /**
  * Combobox: escolhe categoria existente ou cria nova. Se o texto digitado é
@@ -58,7 +48,7 @@ export function CategoriaSelect({
   return (
     <div className="relative">
       <div className="flex items-center gap-2">
-        {valor && <Bolinha rotulo={valor} />}
+        {valor && <MarcadorTag tag={valor} />}
         <Input
           role="combobox"
           aria-label={rotulo}
@@ -99,7 +89,7 @@ export function CategoriaSelect({
               onClick={() => escolher(c.rotulo)}
               className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 hover:bg-muted"
             >
-              <Bolinha rotulo={c.rotulo} />
+              <MarcadorTag tag={c.rotulo} />
               {c.rotulo}
               {equivalente?.chave === c.chave && chaveTexto !== "" && (
                 <span className="ml-auto text-xs text-muted-foreground">

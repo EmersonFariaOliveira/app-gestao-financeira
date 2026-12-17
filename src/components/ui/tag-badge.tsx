@@ -17,6 +17,19 @@
  * desambigua, inclusive quando duas tags diferentes caem no mesmo matiz por
  * haver mais de 8 tags distintas — aceitável, documentado na task).
  */
+import {
+  Circle,
+  Diamond,
+  Hash,
+  Hexagon,
+  Layers,
+  Square,
+  Star,
+  Triangle,
+  type LucideIcon,
+} from "lucide-react";
+
+import { chaveCategoria } from "@/core/categoria/categoria";
 import { cn } from "@/lib/utils";
 
 const QTD_MATIZES = 8;
@@ -26,20 +39,52 @@ const QTD_MATIZES = 8;
  * escolher um dos slots `--tag-hue-1..8`. Determinístico e estável: a mesma
  * string sempre produz o mesmo índice, em qualquer render/página/sessão.
  */
-export function corParaTag(tag: string): string {
+function fnv1a(texto: string): number {
   let hash = 0x811c9dc5; // FNV offset basis (32 bits)
-  for (let i = 0; i < tag.length; i++) {
-    hash ^= tag.charCodeAt(i);
-    // FNV prime (32 bits), via shifts para evitar overflow de precisão do JS.
+  for (let i = 0; i < texto.length; i++) {
+    hash ^= texto.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193);
   }
-  // `>>> 0` normaliza para unsigned antes do módulo (hash pode vir negativo).
-  const indice = (hash >>> 0) % QTD_MATIZES;
-  return `var(--tag-hue-${indice + 1})`;
+  // `>>> 0` normaliza para unsigned (hash pode vir negativo).
+  return hash >>> 0;
+}
+
+export function corParaTag(tag: string): string {
+  return `var(--tag-hue-${(fnv1a(chaveCategoria(tag)) % QTD_MATIZES) + 1})`;
+}
+
+const ICONES_TAG: readonly LucideIcon[] = [
+  Circle,
+  Square,
+  Triangle,
+  Diamond,
+  Hexagon,
+  Star,
+  Hash,
+  Layers,
+];
+
+/**
+ * Ícone estável (FR-036) escolhido pelo mesmo FNV-1a, sobre o rótulo canônico
+ * (`chaveCategoria`) — tags equivalentes ("Ações" / " acoes ") dão o mesmo ícone.
+ * Decorativo: quem renderiza deve usar aria-hidden.
+ */
+export function iconeParaTag(tag: string): LucideIcon {
+  return ICONES_TAG[fnv1a(chaveCategoria(tag)) % ICONES_TAG.length];
+}
+
+/** Bolinha de cor + ícone, ambos decorativos (aria-hidden). */
+export function MarcadorTag({ tag }: { tag: string }) {
+  const Icone = iconeParaTag(tag);
+  return (
+    <span aria-hidden className="inline-flex shrink-0 items-center gap-1">
+      <span className="size-2 shrink-0 rounded-full" style={{ background: corParaTag(tag) }} />
+      <Icone className="size-3 text-muted-foreground" />
+    </span>
+  );
 }
 
 export function TagBadge({ tag, className }: { tag: string; className?: string }) {
-  const cor = corParaTag(tag);
   return (
     <span
       data-slot="tag-badge"
@@ -48,11 +93,7 @@ export function TagBadge({ tag, className }: { tag: string; className?: string }
         className,
       )}
     >
-      <span
-        aria-hidden
-        className="size-2 shrink-0 rounded-full"
-        style={{ background: cor }}
-      />
+      <MarcadorTag tag={tag} />
       <span className="truncate">{tag}</span>
     </span>
   );
