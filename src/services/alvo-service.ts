@@ -151,6 +151,15 @@ async function contarAtivosPorAlvoId(alvoIds: string[]): Promise<Map<string, num
     if (!v.alvo_id) continue;
     contagem.set(v.alvo_id, (contagem.get(v.alvo_id) ?? 0) + 1);
   }
+  // Posições manuais ativas vinculadas também contam como "ativos vinculados".
+  const manuais = await prisma.posicao_manual.findMany({
+    where: { alvo_id: { in: alvoIds }, ativo: true },
+    select: { alvo_id: true },
+  });
+  for (const m of manuais) {
+    if (!m.alvo_id) continue;
+    contagem.set(m.alvo_id, (contagem.get(m.alvo_id) ?? 0) + 1);
+  }
   return contagem;
 }
 
@@ -250,7 +259,8 @@ export async function atualizarAlvo(
  * leitura, histórico nunca é alterado).
  *
  * Bloqueia a remoção (sem tocar no banco) se ainda existir algum
- * `ativo_mapeado` vinculado a este alvo (`alvo_id` = id do alvo): um alvo
+ * `ativo_mapeado` ou `posicao_manual` ativa (`ativo: true`) vinculada a
+ * este alvo (`alvo_id` = id do alvo; manuais inativas não bloqueiam): um alvo
  * removido é filtrado da lista de `alvos` usada pelo motor
  * (`aporte-service.montarContextoEntradaMotor`, `ativo: true`), mas o
  * patrimônio da chave vinculada continua entrando em
@@ -267,10 +277,14 @@ export async function atualizarAlvo(
 export async function removerAlvo(alvoId: string): Promise<AlvoDto> {
   const alvo = await exigirAlvoDaVigenciaAberta(alvoId);
 
-  const qtdVinculados = await prisma.ativo_mapeado.count({ where: { alvo_id: alvoId } });
+  const [qtdMapeados, qtdManuais] = await Promise.all([
+    prisma.ativo_mapeado.count({ where: { alvo_id: alvoId } }),
+    prisma.posicao_manual.count({ where: { alvo_id: alvoId, ativo: true } }),
+  ]);
+  const qtdVinculados = qtdMapeados + qtdManuais;
   if (qtdVinculados > 0) {
     throw new Error(
-      `Não é possível remover o alvo '${alvo.nome}': há ${qtdVinculados} ativo(s) vinculado(s) a ele. Revincule-os a outro alvo ou marque como fora da carteira antes de remover.`,
+      `Não é possível remover o alvo '${alvo.nome}': há ${qtdVinculados} ativo(s)/posição(ões) manual(is) vinculado(s) a ele. Revincule-os a outro alvo ou marque como fora da carteira antes de remover.`,
     );
   }
 
@@ -289,7 +303,7 @@ export async function removerAlvo(alvoId: string): Promise<AlvoDto> {
  * vigência e precisam ser fechados junto) e clona cada um deles numa nova
  * vigência aberta (mesmo nome/percentual/`ativo`, novo id, `vigencia_inicio
  * = agora`, `vigencia_fim = null`). Na mesma transação, re-aponta todo
- * `ativo_mapeado.alvo_id` que apontava para um alvo antigo (agora fechado)
+ * `ativo_mapeado.alvo_id` e `posicao_manual.alvo_id` que apontava para um alvo antigo (agora fechado)
  * para o clone correspondente — a correspondência é feita 1:1 pelo id
  * original capturado no momento da clonagem, o que é estritamente
  * equivalente a "casar pelo nome" (cada clone nasce com o MESMO `nome` do
@@ -327,8 +341,15 @@ export async function novaVigencia(): Promise<{ alvos: AlvoDto[] }> {
       clonesCriados.push(clone);
 
       // Re-aponta os vínculos que apontavam para o alvo antigo (id original,
-      // capturado antes do fechamento) para o clone correspondente.
+      // capturado antes do fechamento) para o clone correspondente. Vale tanto
+      // para ativos importados (ativo_mapeado) quanto para posições manuais
+      // (posicao_manual); sem isso o Dashboard (que agrega pelo id do alvo
+      // vigente) ignora as posições manuais, embora elas somem no total.
       await tx.ativo_mapeado.updateMany({
+        where: { alvo_id: alvoAntigo.id },
+        data: { alvo_id: clone.id },
+      });
+      await tx.posicao_manual.updateMany({
         where: { alvo_id: alvoAntigo.id },
         data: { alvo_id: clone.id },
       });

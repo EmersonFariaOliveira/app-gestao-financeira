@@ -10,6 +10,11 @@ import {
   type IncrementoAmbiguoPendenteItem,
   type PosicaoManualRevisaoItem,
 } from "@/services/posicao-manual-service";
+import {
+  calcularMovimentacaoNaoExplicada,
+  contarAtivosComValorInvestidoRastreavel,
+  type MovimentacaoNaoExplicada,
+} from "@/services/rendimento-service";
 
 // Serviço de import mensal (T036): orquestra o parse em memória (preview,
 // sem persistir nada) e a confirmação (backup + transação Prisma) de uma
@@ -67,6 +72,27 @@ export interface DiffPosicoes {
  */
 export type IncrementoAmbiguoPendente = IncrementoAmbiguoPendenteItem;
 
+/**
+ * Item de avaliação "ao vivo" de movimentação não explicada (ver
+ * `PreviewImportResultado.avaliacoesMovimentacaoAoVivo`) — dados brutos
+ * suficientes para o client (`import/page.tsx`) recalcular
+ * `avaliarMovimentacaoNaoExplicada` a cada edição dos campos de ajuste, sem
+ * round-trip ao servidor.
+ */
+export interface AvaliacaoMovimentacaoAoVivo {
+  alvoId: string;
+  nomeAlvo: string;
+  granularidade: "ativo" | "alvo";
+  chaveExport?: string;
+  posicaoManualId?: string;
+  valorInvestidoEsperadoCentavos: number;
+  houveBaseComparacao: boolean;
+  /** Soma de `consolidadoPorChave` para as chaves do alvo SEM ajuste pendente (parte fixa do valor real). */
+  valorRealBaseCentavos: number;
+  /** Uma entrada por chave do alvo COM ajuste pendente — `valorCsvCentavos` é o fallback bruto do CSV quando o campo de ajuste ficar vazio. */
+  ajustesDoAlvo: { chaveExport: string; valorCsvCentavos: number | null }[];
+}
+
 export type PreviewImportResultado =
   | {
       ok: true;
@@ -82,6 +108,31 @@ export type PreviewImportResultado =
       ajustesRevisao: AjusteRevisaoItem[];
       /** Pendências ambíguas de alvo agregadas (T026, motor-integracao.md §4.2). */
       incrementosAmbiguosPendentes: IncrementoAmbiguoPendente[];
+      /**
+       * NOVO (feature 003, US4, FR-011/FR-011a/FR-018). Comparação, POR ALVO,
+       * entre o valor investido esperado (sessão VIGENTE anterior + aportes
+       * registrados no app desde então, research.md R7) e o valor investido
+       * REAL que este preview traria — só para diferenças que excedem FR-018
+       * (5% E R$20,00 simultaneamente, research.md R8). Array vazio = nada a
+       * sinalizar. Puramente informativo (research.md R13) — NUNCA bloqueia
+       * `previewImport` nem `confirmarImport`.
+       */
+      movimentacoesNaoExplicadas: MovimentacaoNaoExplicada[];
+      /**
+       * NOVO (correção do falso positivo de fundos com ajuste manual
+       * recorrente): alvos cuja avaliação de "movimentação não explicada"
+       * NÃO pode ser resolvida estaticamente aqui porque ao menos uma das
+       * chaves elegíveis do alvo tem edição pendente em `ajustesRevisao`
+       * nesta revisão do import — o valor real depende do que o usuário
+       * ainda vai digitar no campo de ajuste. O client recalcula a MESMA
+       * regra (`avaliarMovimentacaoNaoExplicada`,
+       * `src/core/rendimento/movimentacao-nao-explicada.ts`) reativamente,
+       * combinando `valorRealBaseCentavos` com o texto atual dos campos de
+       * ajuste (`ajustesDoAlvo`). Alvos sem nenhum ajuste pendente continuam
+       * cobertos por `movimentacoesNaoExplicadas` (cálculo estático, como
+       * antes).
+       */
+      avaliacoesMovimentacaoAoVivo: AvaliacaoMovimentacaoAoVivo[];
     }
   | { ok: false; erros: ErroParse[] };
 
@@ -287,6 +338,180 @@ async function listarPendenciasDaSessao(sessaoId: string): Promise<string[]> {
 }
 
 /**
+ * Consolida `patrimonioAplicadoCentavos` por `chave_export`, entre todos os
+ * arquivos deste preview — mesma técnica de `consolidarPorChave`
+ * (`patrimonio_hoje_centavos`), mas preservando `null` quando QUALQUER linha
+ * daquela chave não trouxe valor (coluna ausente/inválida naquela linha,
+ * research.md R2 da feature 003) — nunca soma parcial disfarçada de
+ * completa (mesma regra já usada por `resolverValorInvestido`, feature 003
+ * US1).
+ */
+function consolidarPatrimonioAplicadoPorChave(
+  arquivosParseados: ArquivoParseado[],
+): Map<string, number | null> {
+  const mapa = new Map<string, number | null>();
+  for (const arquivo of arquivosParseados) {
+    for (const linha of arquivo.linhas) {
+      const atual = mapa.get(linha.chaveExport);
+      if (atual === null) continue; // já marcada como sem dado por outra linha da mesma chave
+      if (linha.patrimonioAplicadoCentavos === null) {
+        mapa.set(linha.chaveExport, null);
+      } else {
+        mapa.set(linha.chaveExport, (atual ?? 0) + linha.patrimonioAplicadoCentavos);
+      }
+    }
+  }
+  return mapa;
+}
+
+/**
+ * Calcula, a partir dos dados parseados em memória (ANTES de qualquer
+ * persistência) e da sessão VIGENTE mais recente (mesma referência de
+ * "sessão anterior" já usada por `instituicoesFaltantes`/`diff`), a divisão
+ * entre:
+ * - `movimentacoesNaoExplicadas` (US4, FR-011/FR-011a/FR-018, research.md
+ *   R6/R7/R13): avaliação ESTÁTICA, resolvida por completo aqui no
+ *   servidor, para alvos cujas chaves elegíveis NÃO têm nenhuma edição
+ *   pendente em `ajustesRevisao` nesta revisão do import.
+ * - `avaliacoesMovimentacaoAoVivo`: alvos com ao menos uma chave elegível em
+ *   `chavesComAjustePendente` — o valor real depende do que o usuário ainda
+ *   vai digitar no campo de ajuste (que só é persistido na confirmação), e
+ *   por isso a decisão de exceder tolerância é adiada para o client
+ *   recalcular reativamente (correção do falso positivo de fundos com
+ *   ajuste manual recorrente: o valor bruto do CSV usado aqui no preview
+ *   estático não reflete a correção que o usuário sempre aplica).
+ *
+ * Escopo desta fatia (decisão documentada em tasks.md): só valida alvos
+ * cuja elegibilidade COMPLETA (`contarAtivosComValorInvestidoRastreavel`,
+ * R6) é formada exclusivamente por `chave_export` presentes NESTE import com
+ * valor real disponível. Um alvo com QUALQUER `posicao_manual` elegível, ou
+ * com um `chave_export` elegível ausente/sem valor neste import específico,
+ * é pulado (nunca um falso alarme construído sobre dado incompleto) — o
+ * valor investido de posição manual só é conhecido depois da revisão da
+ * tela de import (ainda não confirmada neste momento do preview).
+ */
+async function calcularMovimentacoesNaoExplicadasDoPreview(
+  arquivosParseados: ArquivoParseado[],
+  sessaoAnteriorId: string | null,
+  chavesComAjustePendente: Set<string>,
+): Promise<{
+  movimentacoesNaoExplicadas: MovimentacaoNaoExplicada[];
+  avaliacoesMovimentacaoAoVivo: AvaliacaoMovimentacaoAoVivo[];
+}> {
+  if (!sessaoAnteriorId) return { movimentacoesNaoExplicadas: [], avaliacoesMovimentacaoAoVivo: [] };
+
+  const consolidadoPorChave = consolidarPatrimonioAplicadoPorChave(arquivosParseados);
+  const chaves = Array.from(consolidadoPorChave.keys());
+  if (chaves.length === 0) return { movimentacoesNaoExplicadas: [], avaliacoesMovimentacaoAoVivo: [] };
+
+  const mapeamentos = await prisma.ativo_mapeado.findMany({
+    where: {
+      chave_export: { in: chaves },
+      alvo_id: { not: null },
+      fora_da_carteira: false,
+      ignorar_no_import: false,
+    },
+    select: { chave_export: true, alvo_id: true },
+  });
+  if (mapeamentos.length === 0) return { movimentacoesNaoExplicadas: [], avaliacoesMovimentacaoAoVivo: [] };
+
+  const chavesPorAlvoId = new Map<string, string[]>();
+  for (const m of mapeamentos) {
+    const alvoId = m.alvo_id as string;
+    if (!chavesPorAlvoId.has(alvoId)) chavesPorAlvoId.set(alvoId, []);
+    chavesPorAlvoId.get(alvoId)!.push(m.chave_export);
+  }
+
+  const alvos = await prisma.alvo.findMany({
+    where: { id: { in: Array.from(chavesPorAlvoId.keys()) } },
+    select: { id: true, nome: true },
+  });
+  const nomePorAlvoId = new Map(alvos.map((a) => [a.id, a.nome]));
+
+  const resultado: MovimentacaoNaoExplicada[] = [];
+  const avaliacoesAoVivo: AvaliacaoMovimentacaoAoVivo[] = [];
+  for (const [alvoId, chavesDoAlvo] of chavesPorAlvoId) {
+    const elegibilidade = await contarAtivosComValorInvestidoRastreavel(alvoId);
+    const somenteChaveExport = elegibilidade.elegiveis.every((e) => e.chaveExport !== undefined);
+    if (!somenteChaveExport) continue;
+
+    const chavesElegiveisEsperadas = new Set(elegibilidade.elegiveis.map((e) => e.chaveExport as string));
+    const chavesDoAlvoSet = new Set(chavesDoAlvo);
+    const cobreTodasElegiveis =
+      chavesElegiveisEsperadas.size === chavesDoAlvoSet.size &&
+      Array.from(chavesElegiveisEsperadas).every((c) => chavesDoAlvoSet.has(c));
+    if (!cobreTodasElegiveis) continue;
+
+    let valorRealCentavos: number | null = 0;
+    for (const chave of chavesDoAlvo) {
+      const valor = consolidadoPorChave.get(chave);
+      if (valor === null || valor === undefined) {
+        valorRealCentavos = null;
+        break;
+      }
+      valorRealCentavos += valor;
+    }
+    if (valorRealCentavos === null) continue;
+
+    const nomeAlvo = nomePorAlvoId.get(alvoId) ?? alvoId;
+    const temAjustePendente = chavesDoAlvo.some((c) => chavesComAjustePendente.has(c));
+
+    if (temAjustePendente) {
+      // Valor real "base" (fixo): soma só das chaves SEM ajuste pendente —
+      // mesma regra "nunca número parcial disfarçado de completo" já usada
+      // acima (se alguma delas não tiver dado, pula o alvo inteiro).
+      let valorRealBaseCentavos: number | null = 0;
+      for (const chave of chavesDoAlvo) {
+        if (chavesComAjustePendente.has(chave)) continue;
+        const valor = consolidadoPorChave.get(chave);
+        if (valor === null || valor === undefined) {
+          valorRealBaseCentavos = null;
+          break;
+        }
+        valorRealBaseCentavos += valor;
+      }
+      if (valorRealBaseCentavos === null) continue;
+
+      const movimentacao = await calcularMovimentacaoNaoExplicada(
+        { alvoId, nomeAlvo, valorInvestidoRealCentavos: valorRealCentavos },
+        sessaoAnteriorId,
+      );
+      if (!movimentacao) continue;
+
+      const ajustesDoAlvo = chavesDoAlvo
+        .filter((c) => chavesComAjustePendente.has(c))
+        .map((chaveExport) => ({
+          chaveExport,
+          valorCsvCentavos: consolidadoPorChave.get(chaveExport) ?? null,
+        }));
+
+      avaliacoesAoVivo.push({
+        alvoId,
+        nomeAlvo,
+        granularidade: movimentacao.granularidade,
+        chaveExport: movimentacao.chaveExport,
+        posicaoManualId: movimentacao.posicaoManualId,
+        valorInvestidoEsperadoCentavos: movimentacao.valorInvestidoEsperadoCentavos,
+        houveBaseComparacao: movimentacao.houveBaseComparacao,
+        valorRealBaseCentavos,
+        ajustesDoAlvo,
+      });
+      continue;
+    }
+
+    const movimentacao = await calcularMovimentacaoNaoExplicada(
+      { alvoId, nomeAlvo, valorInvestidoRealCentavos: valorRealCentavos },
+      sessaoAnteriorId,
+    );
+    if (movimentacao && movimentacao.excedeTolerancia) {
+      resultado.push(movimentacao);
+    }
+  }
+
+  return { movimentacoesNaoExplicadas: resultado, avaliacoesMovimentacaoAoVivo: avaliacoesAoVivo };
+}
+
+/**
  * Preview de um import multi-arquivo: parse 100% EM MEMÓRIA — nada persiste,
  * inclusive quando há erro de parse (retorna `ok: false` com todos os erros
  * de todos os arquivos, nunca resultado parcial).
@@ -365,6 +590,19 @@ export async function previewImport(arquivos: ArquivoImport[]): Promise<PreviewI
     montarIncrementosAmbiguosPendentes(),
   ]);
 
+  // US4 (FR-011/FR-011a/FR-018, research.md R13): puramente informativo,
+  // calculado ANTES de qualquer persistência — mesma referência de "sessão
+  // anterior" já usada acima para instituicoesFaltantes/diff. Nunca lançado
+  // como erro: qualquer alvo sem dado suficiente é simplesmente omitido
+  // (calcularMovimentacoesNaoExplicadasDoPreview já trata isso).
+  const chavesComAjustePendente = new Set(ajustesRevisao.map((a) => a.chaveExport));
+  const { movimentacoesNaoExplicadas, avaliacoesMovimentacaoAoVivo } =
+    await calcularMovimentacoesNaoExplicadasDoPreview(
+      arquivosParseados,
+      sessaoMaisRecenteQualquerMes?.id ?? null,
+      chavesComAjustePendente,
+    );
+
   return {
     ok: true,
     arquivos: resumoPorInstituicao,
@@ -376,6 +614,8 @@ export async function previewImport(arquivos: ArquivoImport[]): Promise<PreviewI
     posicoesManuaisRevisao,
     ajustesRevisao,
     incrementosAmbiguosPendentes,
+    movimentacoesNaoExplicadas,
+    avaliacoesMovimentacaoAoVivo,
   };
 }
 
@@ -470,6 +710,7 @@ export async function confirmarImport(
           instituicao: linha.instituicao,
           quantidade: linha.quantidade,
           patrimonio_hoje_centavos: linha.patrimonioHojeCentavos,
+          patrimonio_investido_centavos: linha.patrimonioAplicadoCentavos,
           tipo_grupo: linha.tipoGrupo,
           tipo_ativo_internacional: linha.tipoAtivoInternacional,
           data_ultima_cotacao: linha.dataUltimaCotacao ? new Date(linha.dataUltimaCotacao) : null,

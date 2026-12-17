@@ -408,7 +408,9 @@ export default function AlvosPage() {
                     sortDirection={alvosOrdenados.sortDirectionFor("qtdAtivosMapeados")}
                     onSort={() => alvosOrdenados.toggleSort("qtdAtivosMapeados")}
                   >
-                    Ativos vinculados
+                    <span title="Inclui ativos importados e posições manuais ativas vinculadas ao alvo">
+                      Ativos vinculados
+                    </span>
                   </SortableTableHead>
                   <TableHead>Ações</TableHead>
                 </TableRow>
@@ -426,7 +428,9 @@ export default function AlvosPage() {
                       )}
                     </TableCell>
                     <TableCell>
-                      {alvo.qtdAtivosMapeados} ativo(s) vinculado(s)
+                      <span title="Inclui ativos importados e posições manuais ativas">
+                        {alvo.qtdAtivosMapeados} ativo(s) vinculado(s)
+                      </span>
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-wrap gap-1">
