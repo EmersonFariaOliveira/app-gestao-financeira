@@ -15,13 +15,26 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 import {
+  abrirVigenciaEmLote,
+  compararVigencias,
+  consequenciaRemocao,
+  desfazerUltimaVigencia,
   listarAlvos,
-  listarTagsExistentes,
-  novaVigencia,
+  listarCategorias,
+  listarVigencias,
+  previsualizarEdicaoLote,
+  reativarAlvo,
   removerAlvo,
   salvarAlvo,
+  unificarCategorias,
   type SalvarAlvoInput,
 } from "@/app/actions/alvos";
+import { EditorLote } from "@/components/alvos/editor-lote";
+import { HistoricoVigencias } from "@/components/alvos/historico-vigencias";
+import { bpsParaTextoEditavel, parsePercentualParaBps } from "@/components/alvos/percentual";
+import { UnificarCategorias } from "@/components/alvos/unificar-categorias";
+import { CategoriaSelect } from "@/components/ui/categoria-select";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -52,35 +65,16 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { TagBadge } from "@/components/ui/tag-badge";
-import { formatBps, parseDecimalParaCentavos } from "@/core/money";
+import { formatBps } from "@/core/money";
 import { useSortableRows } from "@/hooks/use-sortable-rows";
 import { normalizarBusca } from "@/lib/busca";
-import type { AlvoComContagemDto, ListarAlvosOutput } from "@/services/alvo-service";
-
-/**
- * Converte o texto digitado no campo de percentual ("12,5%", "12.5", "12,50")
- * para bps (1/100 de p.p., research.md R4: `10000 bps === 100%`).
- *
- * Reaproveita `parseDecimalParaCentavos` (src/core/money): a conversão de um
- * decimal digitado para um inteiro de "centésimos" é matematicamente idêntica
- * para reais→centavos e para percentual→bps (ambos "valor × 100, truncado a 2
- * casas") — não há aqui nenhuma regra de negócio nova, só reuso do parser de
- * decimal já existente após remover um eventual sufixo "%". Documentado aqui
- * porque `@/core/money` não expõe um helper com o nome "bps" para este caso.
- */
-function parsePercentualParaBps(texto: string): number {
-  const semSufixo = texto.trim().replace(/%\s*$/, "");
-  return parseDecimalParaCentavos(semSufixo);
-}
-
-/** Inverso de `parsePercentualParaBps`, para popular o campo de edição (sem o sufixo "%"). */
-function bpsParaTextoEditavel(bps: number): string {
-  const negativo = bps < 0;
-  const abs = Math.abs(bps);
-  const parteInteira = Math.trunc(abs / 100);
-  const parteDecimal = abs % 100;
-  return `${negativo ? "-" : ""}${parteInteira},${String(parteDecimal).padStart(2, "0")}`;
-}
+import type {
+  AlvoComContagemDto,
+  CategoriaDto,
+  ConsequenciaRemocaoAlvo,
+  ListarAlvosOutput,
+  VigenciaResumoDto,
+} from "@/services/alvo-service";
 
 type FaseCarregamento = "carregando" | "erro" | "pronto";
 
@@ -89,76 +83,60 @@ export default function AlvosPage() {
   const [erroCarregamento, setErroCarregamento] = useState<string | null>(null);
   const [dados, setDados] = useState<ListarAlvosOutput | null>(null);
 
-  // Formulário do topo: SOMENTE criação de alvo novo (T048).
+  // Formulário de criação/edição (T048): `editandoId` null = criando um alvo novo.
+  const [editandoId, setEditandoId] = useState<string | null>(null);
   const [nomeTexto, setNomeTexto] = useState("");
   const [percentualTexto, setPercentualTexto] = useState("");
   const [tagTexto, setTagTexto] = useState("");
   const [erroForm, setErroForm] = useState<string | null>(null);
   const [salvando, setSalvando] = useState(false);
 
-  // Edição inline: no máximo uma linha por vez (`editandoId`). Estado próprio,
-  // independente do formulário de criação. `ordemCongelada` guarda a ordem dos
-  // ids no início da edição para a linha não "pular" enquanto se digita.
-  const [editandoId, setEditandoId] = useState<string | null>(null);
-  const [linhaNome, setLinhaNome] = useState("");
-  const [linhaPercentual, setLinhaPercentual] = useState("");
-  const [linhaTag, setLinhaTag] = useState("");
-  const [erroLinha, setErroLinha] = useState<string | null>(null);
-  const [salvandoLinha, setSalvandoLinha] = useState(false);
-  const [ordemCongelada, setOrdemCongelada] = useState<string[] | null>(null);
-
-  // Sugestões de tag para o autocomplete do campo "Tag" — tags já usadas em
-  // qualquer alvo/vigência (ver src/services/alvo-service.ts
-  // listarTagsExistentes). Campo livre: a lista é só sugestão, nunca
-  // restringe o que o usuário pode digitar.
-  const [tagsSugeridas, setTagsSugeridas] = useState<string[]>([]);
+  // Categorias existentes (rótulo canônico por equivalência) para o CategoriaSelect.
+  const [categorias, setCategorias] = useState<CategoriaDto[]>([]);
+  const [vigencias, setVigencias] = useState<VigenciaResumoDto[]>([]);
 
   // Confirmação de remoção (a remoção é soft-delete, mas afeta a soma e pode
   // deixar ativos vinculados "órfãos" de vigência — vale confirmar).
   const [alvoParaRemover, setAlvoParaRemover] = useState<AlvoComContagemDto | null>(null);
   const [removendo, setRemovendo] = useState(false);
+  const [consequencia, setConsequencia] = useState<ConsequenciaRemocaoAlvo | null>(null);
 
-  // Confirmação de nova vigência (fecha a vigência atual — ação irreversível
-  // no sentido de que os alvos atuais passam a ser somente-leitura).
-  const [dialogVigenciaAberto, setDialogVigenciaAberto] = useState(false);
-  const [processandoVigencia, setProcessandoVigencia] = useState(false);
-
-  // Busca por nome (filtro puramente de exibição, client-side).
-  const [busca, setBusca] = useState("");
-  const buscaNormalizada = normalizarBusca(busca);
-  const filtrando = buscaNormalizada !== "";
-  // A linha em edição nunca some por causa do filtro.
-  const alvosFiltrados = (dados?.alvos ?? []).filter(
-    (a) => !filtrando || a.id === editandoId || normalizarBusca(a.nome).includes(buscaNormalizada),
-  );
+  // Editor em lote ("A carteira de referência mudou").
+  const [editorAberto, setEditorAberto] = useState(false);
 
   // Hook chamado incondicionalmente (regra dos hooks), com fallback `[]`
   // antes de `dados` carregar. "Ações" fica de fora por não ter valor
   // estável de ordenação.
+  // Busca por nome (filtro puramente de exibição, client-side).
+  const [busca, setBusca] = useState("");
+  const buscaNormalizada = normalizarBusca(busca);
+  const filtrando = buscaNormalizada !== "";
+  const alvosFiltrados = (dados?.alvos ?? []).filter(
+    (a) => !filtrando || normalizarBusca(a.nome).includes(buscaNormalizada),
+  );
+
   const alvosOrdenados = useSortableRows(alvosFiltrados, {
     nome: (a) => a.nome,
     percentualAlvoBps: (a) => a.percentualAlvoBps,
     tag: (a) => a.tag ?? "",
     qtdAtivosMapeados: (a) => a.qtdAtivosMapeados,
-  }, {
-    // Dentro da mesma tag, maior percentual-alvo (bps inteiro) primeiro —
-    // direção fixa, não inverte junto com a tag.
-    tag: [{ accessor: (a) => a.percentualAlvoBps, direction: "desc" }],
   });
 
   const carregar = useCallback(async () => {
-    const [respAlvos, respTags] = await Promise.all([listarAlvos(), listarTagsExistentes()]);
+    const [respAlvos, respCats, respVig] = await Promise.all([
+      listarAlvos(),
+      listarCategorias(),
+      listarVigencias(),
+    ]);
     if (!respAlvos.ok) {
       setErroCarregamento(respAlvos.erro);
       setFase("erro");
       return;
     }
     setDados(respAlvos.data);
-    // Falha ao buscar sugestões não impede o uso da tela — o campo de tag
-    // continua livre, só sem autocomplete.
-    if (respTags.ok) {
-      setTagsSugeridas(respTags.data);
-    }
+    // Falha ao buscar categorias/histórico não impede o uso da tela.
+    if (respCats.ok) setCategorias(respCats.data);
+    if (respVig.ok) setVigencias(respVig.data);
     setFase("pronto");
   }, []);
 
@@ -167,118 +145,104 @@ export default function AlvosPage() {
   }, [carregar]);
 
   function limparFormulario() {
+    setEditandoId(null);
     setNomeTexto("");
     setPercentualTexto("");
     setTagTexto("");
     setErroForm(null);
   }
 
-  function cancelarEdicao() {
-    setEditandoId(null);
-    setOrdemCongelada(null);
-    setErroLinha(null);
-  }
-
   function handleEditar(alvo: AlvoComContagemDto) {
-    setOrdemCongelada(alvosOrdenados.sortedRows.map((a) => a.id));
     setEditandoId(alvo.id);
-    setLinhaNome(alvo.nome);
-    setLinhaPercentual(bpsParaTextoEditavel(alvo.percentualAlvoBps));
-    setLinhaTag(alvo.tag ?? "");
-    setErroLinha(null);
-  }
-
-  /** Valida os textos digitados e chama a action; devolve a mensagem de erro (ou null em sucesso). */
-  async function enviarAlvo(
-    id: string | undefined,
-    nome: string,
-    percentualTextoDigitado: string,
-    tag: string,
-  ): Promise<string | null> {
-    if (!nome.trim()) return "Informe o nome do alvo.";
-
-    let percentualAlvoBps: number;
-    try {
-      percentualAlvoBps = parsePercentualParaBps(percentualTextoDigitado);
-    } catch {
-      return 'Percentual inválido — use um decimal (ex.: "12,5" ou "12,5%").';
-    }
-    if (percentualAlvoBps <= 0) return "O percentual do alvo deve ser maior que zero.";
-
-    const input: SalvarAlvoInput = {
-      id,
-      nome: nome.trim(),
-      percentualAlvoBps,
-      tag: tag.trim(),
-    };
-    const resp = await salvarAlvo(input);
-    if (!resp.ok) return resp.erro;
-    setDados(resp.data);
-    // Mantém o autocomplete atualizado com uma tag recém-criada, sem
-    // precisar de uma nova ida ao servidor (só sugestão local; a fonte da
-    // verdade continua sendo `listarTagsExistentes` no próximo `carregar`).
-    const tagSalva = tag.trim();
-    if (tagSalva && !tagsSugeridas.includes(tagSalva)) {
-      setTagsSugeridas([...tagsSugeridas, tagSalva].sort((a, b) => a.localeCompare(b)));
-    }
-    toast.success(id ? "Alvo atualizado." : "Alvo criado.");
-    return null;
+    setNomeTexto(alvo.nome);
+    setPercentualTexto(bpsParaTextoEditavel(alvo.percentualAlvoBps));
+    setTagTexto(alvo.tag ?? "");
+    setErroForm(null);
   }
 
   async function handleSalvar() {
+    if (!nomeTexto.trim()) {
+      setErroForm("Informe o nome do alvo.");
+      return;
+    }
+
+    let percentualAlvoBps: number;
+    try {
+      percentualAlvoBps = parsePercentualParaBps(percentualTexto);
+    } catch {
+      setErroForm('Percentual inválido — use um decimal (ex.: "12,5" ou "12,5%").');
+      return;
+    }
+    if (percentualAlvoBps <= 0) {
+      setErroForm("O percentual do alvo deve ser maior que zero.");
+      return;
+    }
+
+    const input: SalvarAlvoInput = {
+      id: editandoId ?? undefined,
+      nome: nomeTexto.trim(),
+      percentualAlvoBps,
+      tag: tagTexto.trim(),
+    };
+
     setSalvando(true);
     setErroForm(null);
     try {
-      const erro = await enviarAlvo(undefined, nomeTexto, percentualTexto, tagTexto);
-      if (erro) {
-        setErroForm(erro);
+      const resp = await salvarAlvo(input);
+      if (!resp.ok) {
+        setErroForm(resp.erro);
         return;
       }
+      setDados(resp.data);
+      void recarregarAuxiliares();
+      toast.success(editandoId ? "Alvo atualizado." : "Alvo criado.");
       limparFormulario();
     } finally {
       setSalvando(false);
     }
   }
 
-  async function handleSalvarLinha() {
-    if (!editandoId || salvandoLinha) return;
-    setSalvandoLinha(true);
-    setErroLinha(null);
-    try {
-      const erro = await enviarAlvo(editandoId, linhaNome, linhaPercentual, linhaTag);
-      if (erro) {
-        setErroLinha(erro);
-        return;
-      }
-      cancelarEdicao();
-    } finally {
-      setSalvandoLinha(false);
-    }
+  async function recarregarAuxiliares() {
+    const [respCats, respVig] = await Promise.all([listarCategorias(), listarVigencias()]);
+    if (respCats.ok) setCategorias(respCats.data);
+    if (respVig.ok) setVigencias(respVig.data);
   }
 
-  function handleTeclaLinha(e: React.KeyboardEvent) {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      void handleSalvarLinha();
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      if (!salvandoLinha) cancelarEdicao();
+  async function handleAbrirRemover(alvo: AlvoComContagemDto) {
+    setAlvoParaRemover(alvo);
+    setConsequencia(null);
+    const resp = await consequenciaRemocao(alvo.id);
+    if (resp.ok) setConsequencia(resp.data);
+    else toast.error(resp.erro);
+  }
+
+  async function handleDesfazerRemocao(alvoId: string) {
+    const resp = await reativarAlvo(alvoId);
+    if (!resp.ok) {
+      toast.error(resp.erro);
+      return;
     }
+    setDados(resp.data);
+    toast.success("Remoção desfeita.");
   }
 
   async function handleConfirmarRemover() {
     if (!alvoParaRemover) return;
+    const alvo = alvoParaRemover;
     setRemovendo(true);
     try {
-      const resp = await removerAlvo({ alvoId: alvoParaRemover.id });
+      const resp = await removerAlvo({ alvoId: alvo.id });
       if (!resp.ok) {
         toast.error(resp.erro);
         return;
       }
       setDados(resp.data);
-      toast.success(`Alvo "${alvoParaRemover.nome}" removido.`);
-      if (editandoId === alvoParaRemover.id) {
-        cancelarEdicao();
+      toast.success(`Alvo "${alvo.nome}" removido.`, {
+        duration: 8000,
+        action: { label: "Desfazer", onClick: () => void handleDesfazerRemocao(alvo.id) },
+      });
+      if (editandoId === alvo.id) {
+        limparFormulario();
       }
       setAlvoParaRemover(null);
     } finally {
@@ -286,24 +250,23 @@ export default function AlvosPage() {
     }
   }
 
-  async function handleConfirmarNovaVigencia() {
-    setProcessandoVigencia(true);
-    try {
-      const resp = await novaVigencia();
-      if (!resp.ok) {
-        toast.error(resp.erro);
-        return;
-      }
-      setDados(resp.data);
-      limparFormulario();
-      cancelarEdicao();
-      toast.success(
-        `Nova vigência aberta com ${resp.data.alvos.length} alvo(s) clonado(s) — a vigência anterior fica preservada no histórico.`,
-      );
-      setDialogVigenciaAberto(false);
-    } finally {
-      setProcessandoVigencia(false);
+  async function handleUnificar(de: string[], para: string) {
+    const resp = await unificarCategorias({ de, para });
+    if (!resp.ok) {
+      toast.error(resp.erro);
+      return;
     }
+    toast.success(`${resp.data.alvosAtualizados} alvo(s) atualizado(s).`);
+    await carregar();
+  }
+
+  async function handleDesfazerVigencia(): Promise<{ ok: boolean; erro?: string }> {
+    const resp = await desfazerUltimaVigencia();
+    if (!resp.ok) return { ok: false, erro: resp.erro };
+    setDados(resp.data);
+    toast.success("Abertura da vigência desfeita.");
+    await recarregarAuxiliares();
+    return { ok: true };
   }
 
   if (fase === "carregando") {
@@ -330,15 +293,6 @@ export default function AlvosPage() {
   }
 
   const diferencaBps = 10000 - dados.somaBps;
-
-  // Durante a edição inline a ordem fica congelada (snapshot dos ids), para a
-  // linha não pular de posição; ids ausentes do snapshot vão ao final.
-  const linhasExibidas = (() => {
-    const base = alvosOrdenados.sortedRows;
-    if (!ordemCongelada) return base;
-    const pos = new Map(ordemCongelada.map((id, i) => [id, i]));
-    return [...base].sort((a, b) => (pos.get(a.id) ?? Infinity) - (pos.get(b.id) ?? Infinity));
-  })();
 
   return (
     <div className="flex flex-col gap-6">
@@ -373,9 +327,9 @@ export default function AlvosPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Novo alvo</CardTitle>
+          <CardTitle>{editandoId ? "Editar alvo" : "Novo alvo"}</CardTitle>
           <CardDescription>
-            Nome e percentual do alvo. Para editar um alvo existente, use o botão Editar na tabela abaixo.
+            Nome e percentual do alvo. Só é possível criar/editar alvos da vigência aberta.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-end">
@@ -399,33 +353,24 @@ export default function AlvosPage() {
             />
           </Field>
           <Field className="sm:max-w-52">
-            <FieldLabel htmlFor="alvo-tag">Tag</FieldLabel>
-            <Input
-              id="alvo-tag"
-              list="alvo-tags-sugeridas"
-              placeholder="ex.: A-AÇÕES, R-REAL ESTATE"
-              value={tagTexto}
-              onChange={(e) => setTagTexto(e.target.value)}
+            <FieldLabel>Categoria</FieldLabel>
+            <CategoriaSelect
+              key={editandoId ?? "novo"}
+              categorias={categorias}
+              valor={tagTexto.trim() === "" ? null : tagTexto}
+              rotulo="Categoria"
+              onChange={(v) => setTagTexto(v ?? "")}
             />
-            {/* Campo livre: `datalist` só sugere as tags já usadas (ver
-                `listarTagsExistentes`), nunca restringe o valor digitado. */}
-            <datalist id="alvo-tags-sugeridas">
-              {tagsSugeridas.map((tag) => (
-                <option key={tag} value={tag} />
-              ))}
-            </datalist>
-            {/* Preview do pill enquanto digita — mesma cor que a tag terá em
-                qualquer outro lugar do app (`corParaTag` é determinística). */}
-            {tagTexto.trim() && (
-              <div className="pt-1">
-                <TagBadge tag={tagTexto.trim()} />
-              </div>
-            )}
           </Field>
           <div className="flex gap-2">
             <Button onClick={() => void handleSalvar()} disabled={salvando}>
-              {salvando ? "Salvando…" : "Criar alvo"}
+              {salvando ? "Salvando…" : editandoId ? "Salvar edição" : "Criar alvo"}
             </Button>
+            {editandoId && (
+              <Button variant="outline" onClick={limparFormulario} disabled={salvando}>
+                Cancelar
+              </Button>
+            )}
           </div>
         </CardContent>
         {erroForm && (
@@ -456,104 +401,69 @@ export default function AlvosPage() {
             />
           </Field>
           {dados.alvos.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Nenhum alvo cadastrado ainda — crie o primeiro acima.
-            </p>
+            <EmptyState
+              titulo="Nenhum alvo cadastrado"
+              descricao="Crie o primeiro alvo no formulário acima."
+            />
           ) : alvosFiltrados.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Nenhum alvo corresponde à busca.
-            </p>
+            <p className="text-sm text-muted-foreground">Nenhum alvo corresponde à busca.</p>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <SortableTableHead
-                    sortDirection={alvosOrdenados.sortDirectionFor("nome")}
-                    onSort={() => alvosOrdenados.toggleSort("nome")}
-                  >
-                    Nome
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={alvosOrdenados.sortDirectionFor("percentualAlvoBps")}
-                    onSort={() => alvosOrdenados.toggleSort("percentualAlvoBps")}
-                  >
-                    Percentual alvo
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={alvosOrdenados.sortDirectionFor("tag")}
-                    onSort={() => alvosOrdenados.toggleSort("tag")}
-                  >
-                    Tag
-                  </SortableTableHead>
-                  <SortableTableHead
-                    sortDirection={alvosOrdenados.sortDirectionFor("qtdAtivosMapeados")}
-                    onSort={() => alvosOrdenados.toggleSort("qtdAtivosMapeados")}
-                  >
-                    <span title="Inclui ativos importados e posições manuais ativas vinculadas ao alvo">
+            <>
+              {/* Telas estreitas: cartões */}
+              <ul className="flex flex-col gap-2 md:hidden" aria-label="Alvos vigentes">
+                {alvosOrdenados.sortedRows.map((alvo) => (
+                  <li key={alvo.id} className="flex flex-col gap-2 rounded-md border p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium">{alvo.nome}</span>
+                      <span>{formatBps(alvo.percentualAlvoBps)}</span>
+                    </div>
+                    {alvo.tag ? <TagBadge tag={alvo.tag} /> : <span className="text-sm text-muted-foreground">Sem categoria</span>}
+                    <span className="text-sm text-muted-foreground">{rotuloContagem(alvo)}</span>
+                    <div className="flex flex-wrap gap-1">
+                      <Button size="sm" variant="outline" onClick={() => handleEditar(alvo)}>
+                        Editar
+                      </Button>
+                      <Button size="sm" variant="destructive" onClick={() => void handleAbrirRemover(alvo)}>
+                        Remover
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <Table className="hidden md:table">
+                <TableHeader>
+                  <TableRow>
+                    <SortableTableHead
+                      sortDirection={alvosOrdenados.sortDirectionFor("nome")}
+                      onSort={() => alvosOrdenados.toggleSort("nome")}
+                    >
+                      Nome
+                    </SortableTableHead>
+                    <SortableTableHead
+                      sortDirection={alvosOrdenados.sortDirectionFor("percentualAlvoBps")}
+                      onSort={() => alvosOrdenados.toggleSort("percentualAlvoBps")}
+                    >
+                      Percentual alvo
+                    </SortableTableHead>
+                    <SortableTableHead
+                      sortDirection={alvosOrdenados.sortDirectionFor("tag")}
+                      onSort={() => alvosOrdenados.toggleSort("tag")}
+                    >
+                      Categoria
+                    </SortableTableHead>
+                    <SortableTableHead
+                      sortDirection={alvosOrdenados.sortDirectionFor("qtdAtivosMapeados")}
+                      onSort={() => alvosOrdenados.toggleSort("qtdAtivosMapeados")}
+                    >
+                      <span title="Inclui ativos importados e posições manuais ativas vinculadas ao alvo">
                       Ativos vinculados
                     </span>
-                  </SortableTableHead>
-                  <TableHead>Ações</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {linhasExibidas.map((alvo) =>
-                  editandoId === alvo.id ? (
-                    <TableRow key={alvo.id} onKeyDown={handleTeclaLinha}>
-                      <TableCell>
-                        <Input
-                          aria-label="Nome do alvo"
-                          autoFocus
-                          value={linhaNome}
-                          onChange={(e) => setLinhaNome(e.target.value)}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          aria-label="Percentual alvo"
-                          inputMode="decimal"
-                          placeholder="12,50%"
-                          value={linhaPercentual}
-                          onChange={(e) => setLinhaPercentual(e.target.value)}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Input
-                          aria-label="Tag"
-                          list="alvo-tags-sugeridas"
-                          value={linhaTag}
-                          onChange={(e) => setLinhaTag(e.target.value)}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <span title="Inclui ativos importados e posições manuais ativas">
-                          {alvo.qtdAtivosMapeados} ativo(s) vinculado(s)
-                        </span>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-col gap-1">
-                          <div className="flex flex-wrap gap-1">
-                            <Button
-                              size="sm"
-                              onClick={() => void handleSalvarLinha()}
-                              disabled={salvandoLinha}
-                            >
-                              {salvandoLinha ? "Salvando…" : "Salvar"}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={cancelarEdicao}
-                              disabled={salvandoLinha}
-                            >
-                              Cancelar
-                            </Button>
-                          </div>
-                          {erroLinha && <FieldError>{erroLinha}</FieldError>}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ) : (
+                    </SortableTableHead>
+                    <TableHead>Ações</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {alvosOrdenados.sortedRows.map((alvo) => (
                     <TableRow key={alvo.id}>
                       <TableCell>{alvo.nome}</TableCell>
                       <TableCell>{formatBps(alvo.percentualAlvoBps)}</TableCell>
@@ -561,12 +471,12 @@ export default function AlvosPage() {
                         {alvo.tag ? (
                           <TagBadge tag={alvo.tag} />
                         ) : (
-                          <span className="text-muted-foreground">Sem tag</span>
+                          <span className="text-muted-foreground">Sem categoria</span>
                         )}
                       </TableCell>
                       <TableCell>
                         <span title="Inclui ativos importados e posições manuais ativas">
-                          {alvo.qtdAtivosMapeados} ativo(s) vinculado(s)
+                          {rotuloContagem(alvo)}
                         </span>
                       </TableCell>
                       <TableCell>
@@ -577,54 +487,91 @@ export default function AlvosPage() {
                           <Button
                             size="sm"
                             variant="destructive"
-                            onClick={() => setAlvoParaRemover(alvo)}
+                            onClick={() => void handleAbrirRemover(alvo)}
                           >
                             Remover
                           </Button>
                         </div>
                       </TableCell>
                     </TableRow>
-                  ),
-                )}
-              </TableBody>
-            </Table>
+                  ))}
+                </TableBody>
+              </Table>
+            </>
           )}
         </CardContent>
         <CardFooter>
-          <Dialog open={dialogVigenciaAberto} onOpenChange={setDialogVigenciaAberto}>
-            <Button variant="outline" onClick={() => setDialogVigenciaAberto(true)}>
-              A carteira de referência mudou
-            </Button>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Abrir nova vigência de alvos?</DialogTitle>
-                <DialogDescription>
-                  Isso fecha a vigência atual ({dados.alvos.length} alvo(s), preservada para
-                  sempre no histórico) e abre uma nova vigência com uma cópia editável de cada
-                  alvo. Os vínculos de ativos existentes são automaticamente re-apontados para
-                  os novos alvos.
-                </DialogDescription>
-              </DialogHeader>
-              <DialogFooter>
-                <DialogClose render={<Button variant="outline" />} disabled={processandoVigencia}>
-                  Cancelar
-                </DialogClose>
-                <Button
-                  onClick={() => void handleConfirmarNovaVigencia()}
-                  disabled={processandoVigencia}
-                >
-                  {processandoVigencia ? "Processando…" : "Confirmar nova vigência"}
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+          <Button
+            variant="outline"
+            onClick={() => setEditorAberto(true)}
+            disabled={editorAberto}
+          >
+            A carteira de referência mudou
+          </Button>
         </CardFooter>
+      </Card>
+
+      {editorAberto && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Editar a carteira de referência</CardTitle>
+            <CardDescription>
+              Ajuste nomes, percentuais e categorias. Ao confirmar, a vigência atual é
+              preservada no histórico e uma nova vigência é aberta.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <EditorLote
+              alvos={dados.alvos}
+              categorias={categorias}
+              previsualizar={previsualizarEdicaoLote}
+              abrir={abrirVigenciaEmLote}
+              onCancelar={() => setEditorAberto(false)}
+              onConcluido={(novos) => {
+                setDados(novos);
+                setEditorAberto(false);
+                limparFormulario();
+                toast.success("Nova vigência aberta.");
+                void recarregarAuxiliares();
+              }}
+            />
+          </CardContent>
+        </Card>
+      )}
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Unificar categorias</CardTitle>
+          <CardDescription>
+            Junte categorias equivalentes ou diferentes sob um único rótulo.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <UnificarCategorias categorias={categorias} onUnificar={handleUnificar} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Histórico de vigências</CardTitle>
+          <CardDescription>Compare vigências ou desfaça a abertura da atual.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <HistoricoVigencias
+            vigencias={vigencias}
+            comparar={compararVigencias}
+            desfazer={handleDesfazerVigencia}
+          />
+        </CardContent>
       </Card>
 
       <Dialog
         open={alvoParaRemover !== null}
         onOpenChange={(aberto) => {
-          if (!aberto) setAlvoParaRemover(null);
+          if (!aberto) {
+            setAlvoParaRemover(null);
+            setConsequencia(null);
+          }
         }}
       >
         <DialogContent>
@@ -633,15 +580,8 @@ export default function AlvosPage() {
             <DialogDescription>
               {alvoParaRemover && (
                 <>
-                  Remover &quot;{alvoParaRemover.nome}&quot; ({formatBps(alvoParaRemover.percentualAlvoBps)}).
-                  {alvoParaRemover.qtdAtivosMapeados > 0 && (
-                    <>
-                      {" "}
-                      Atenção: {alvoParaRemover.qtdAtivosMapeados} ativo(s) apontam para este
-                      alvo hoje — revise os vínculos em{" "}
-                      <a href="/vinculos">/vinculos</a> se necessário.
-                    </>
-                  )}
+                  Remover &quot;{alvoParaRemover.nome}&quot; ({formatBps(alvoParaRemover.percentualAlvoBps)}).{" "}
+                  {consequencia ? consequencia.mensagem : "Verificando consequências…"}
                 </>
               )}
             </DialogDescription>
@@ -653,7 +593,7 @@ export default function AlvosPage() {
             <Button
               variant="destructive"
               onClick={() => void handleConfirmarRemover()}
-              disabled={removendo}
+              disabled={removendo || !consequencia || consequencia.bloqueado}
             >
               {removendo ? "Removendo…" : "Confirmar remoção"}
             </Button>
@@ -662,6 +602,14 @@ export default function AlvosPage() {
       </Dialog>
     </div>
   );
+}
+
+/** Contagem de ativos vinculados, destacando que inclui posições manuais. */
+function rotuloContagem(alvo: AlvoComContagemDto): string {
+  const base = `${alvo.qtdVinculados} ativo(s) vinculado(s)`;
+  return alvo.qtdManuais > 0
+    ? `${base} (inclui ${alvo.qtdManuais} posição(ões) manual(is))`
+    : `${base} (inclui posições manuais)`;
 }
 
 function Cabecalho() {

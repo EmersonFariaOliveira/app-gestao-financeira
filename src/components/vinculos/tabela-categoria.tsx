@@ -23,8 +23,14 @@ import {
 import { useSortableRows } from "@/hooks/use-sortable-rows";
 import { cn } from "@/lib/utils";
 
-import { OpcoesAlvo, RotuloAtivo, valorOuTraco } from "./celulas";
-import { AVISO_IGNORAR, type AcaoVinculo, type LinhaCategoria, type RefLinha } from "./tipos";
+import { CheckboxSelecao, OpcoesAlvo, RotuloAtivo, valorOuTraco } from "./celulas";
+import {
+  AVISO_IGNORAR,
+  rotuloIgnorar,
+  type AcaoVinculo,
+  type LinhaCategoria,
+  type RefLinha,
+} from "./tipos";
 
 export type VarianteCategoria = "vinculados" | "fora" | "reserva";
 
@@ -37,7 +43,10 @@ interface TabelaCategoriaProps {
   alvos: AlvoParaDropdown[];
   salvandoChave: string | null;
   onAcao: (ref: RefLinha, acao: AcaoVinculo) => void;
-  onPedirIgnorar: (ref: RefLinha) => void;
+  onIgnorar: (ref: RefLinha) => void;
+  /** Seleção para ações em lote (chaves de linha). */
+  selecionados: Set<string>;
+  onSelecionar: (key: string, marcado: boolean) => void;
   /** Zera busca e filtro de origem (botão do estado vazio por filtro). */
   onLimparFiltro?: () => void;
 }
@@ -50,7 +59,9 @@ export function TabelaCategoria({
   alvos,
   salvandoChave,
   onAcao,
-  onPedirIgnorar,
+  onIgnorar,
+  selecionados,
+  onSelecionar,
   onLimparFiltro,
 }: TabelaCategoriaProps) {
   const [rascunho, setRascunho] = useState<Record<string, string>>({});
@@ -79,8 +90,9 @@ export function TabelaCategoria({
   const ehVinculados = variante === "vinculados";
 
   return (
-    <Table className="table-fixed min-w-[60rem]">
+    <Table className="table-fixed min-w-[64rem]">
       <colgroup>
+        <col className="w-8" />
         <col />
         <col className="w-36" />
         <col className="w-[27rem]" />
@@ -88,6 +100,9 @@ export function TabelaCategoria({
       </colgroup>
       <TableHeader>
         <TableRow>
+          <TableHead>
+            <span className="sr-only">Selecionar</span>
+          </TableHead>
           <SortableTableHead
             sortDirection={ordenadas.sortDirectionFor("rotulo")}
             onSort={() => ordenadas.toggleSort("rotulo")}
@@ -129,8 +144,19 @@ export function TabelaCategoria({
           };
           return (
             <TableRow key={l.key} className={cn(alterado && "bg-muted/60")}>
+              <TableCell>
+                <CheckboxSelecao
+                  rotulo={l.rotulo}
+                  marcado={selecionados.has(l.key)}
+                  onChange={(m) => onSelecionar(l.key, m)}
+                />
+              </TableCell>
               <TableCell className="max-w-64 whitespace-normal">
-                <RotuloAtivo rotulo={l.rotulo} manual={l.origem === "manual"} />
+                <RotuloAtivo
+                  rotulo={l.rotulo}
+                  manual={l.origem === "manual"}
+                  rotuloStatus={l.rotuloStatus}
+                />
               </TableCell>
               <TableCell className="text-right tabular-nums">
                 {valorOuTraco(l.valorAtualCentavos)}
@@ -203,8 +229,8 @@ export function TabelaCategoria({
                       variant="ghost"
                       disabled={salvando}
                       title={AVISO_IGNORAR}
-                      aria-label={`Ignorar ${l.rotulo}: ${AVISO_IGNORAR}`}
-                      onClick={() => onPedirIgnorar(ref)}
+                      aria-label={rotuloIgnorar(l.rotulo)}
+                      onClick={() => onIgnorar(ref)}
                     >
                       Ignorar
                     </Button>

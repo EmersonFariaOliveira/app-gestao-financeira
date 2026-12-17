@@ -25,6 +25,12 @@ vi.mock("@/app/actions/aporte", () => ({
   prepararCalculadora: prepararCalculadoraMock,
   calcular: calcularMock,
   registrarAporte: registrarAporteMock,
+  listarSimulacoes: vi.fn().mockResolvedValue({ ok: true, data: [] }),
+  obterSimulacao: vi.fn(),
+  salvarSimulacao: vi.fn(),
+  excluirSimulacao: vi.fn(),
+  restaurarSimulacao: vi.fn(),
+  gerarListaCompras: vi.fn(),
 }));
 
 const { default: AportePage } = await import("@/app/aporte/page");
@@ -63,6 +69,8 @@ const RESULTADO_BASE: CalcularOutput = {
   ],
   nomesPorAlvoId: { "alvo-abaixo": "Pós-fixado", "alvo-acima": "WRLD11" },
   percentuaisAlvoPorAlvoId: { "alvo-abaixo": 8000, "alvo-acima": 2000 },
+  porAlvo: [],
+  porCategoria: [],
 };
 
 beforeEach(() => {
@@ -139,6 +147,10 @@ describe("AportePage — coluna '% alvo' na fila de prioridade", () => {
 // Simulação com linhas (percentuais distintos da fila para não haver células ambíguas).
 const RESULTADO_COM_SIMULACAO: CalcularOutput = {
   ...RESULTADO_BASE,
+  porAlvo: [
+    { alvoId: "alvo-abaixo", percentualAntesBps: 1000, aporteCentavos: 50_000, percentualDepoisBps: 1500 },
+    { alvoId: "alvo-acima", percentualAntesBps: 9000, aporteCentavos: 0, percentualDepoisBps: 8500 },
+  ],
   resultado: {
     ...RESULTADO_BASE.resultado,
     simulacaoDepois: [
@@ -167,7 +179,7 @@ describe("AportePage — coluna '% alvo' na tabela de simulação", () => {
     const cabecalhos = within(tabelaSimulacao())
       .getAllByRole("columnheader")
       .map((c) => c.textContent);
-    expect(cabecalhos.slice(0, 4)).toEqual(["Alvo", "% antes", "% depois", "% alvo"]);
+    expect(cabecalhos.slice(0, 5)).toEqual(["Alvo", "% antes", "Aporte", "% depois", "% alvo"]);
   });
 
   it("mostra o % alvo formatado em cada linha da simulação", async () => {
@@ -180,9 +192,9 @@ describe("AportePage — coluna '% alvo' na tabela de simulação", () => {
       return within(l).getAllByRole("cell").map((c) => c.textContent);
     };
     const abaixo = celulas("Pós-fixado");
-    expect(abaixo.slice(0, 4)).toEqual(["Pós-fixado", "10,00%", "15,00%", "80,00%"]);
+    expect(abaixo.slice(0, 5)).toEqual(["Pós-fixado", "10,00%", "R$ 500,00", "15,00%", "80,00%"]);
     const acima = celulas("WRLD11");
-    expect(acima.slice(0, 4)).toEqual(["WRLD11", "90,00%", "85,00%", "20,00%"]);
+    expect(acima.slice(0, 5)).toEqual(["WRLD11", "90,00%", "R$ 0,00", "85,00%", "20,00%"]);
   });
 
   it("ordena a simulação pelo % alvo (asc e depois desc)", async () => {

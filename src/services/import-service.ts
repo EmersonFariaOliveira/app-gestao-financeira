@@ -2,6 +2,7 @@ import { prisma } from "@/db/client";
 import { parseArquivoMyCapital } from "@/parser/mycapital";
 import type { ArquivoImport, ArquivoParseado, ErroParse } from "@/parser/types";
 import { executarBackupComRetencao } from "@/services/backup-service";
+import { carregarStatusItens } from "@/services/status-itens-service";
 import {
   marcarPendenciasComoAplicadas,
   montarIncrementosAmbiguosPendentes,
@@ -167,7 +168,10 @@ export type ConfirmarImportResultado =
   | {
       ok: true;
       sessaoId: string;
+      /** Chaves CSV pendentes da sessão recém-confirmada (conjunto único). */
       pendenciasVinculo: string[];
+      /** Total do conjunto único de pendências (CSV + posições manuais ativas). */
+      qtdPendenciasTotal: number;
       /**
        * Sempre `0` — server-actions.md §import.ts documenta este campo como
        * "cosmético", calculado no CLIENT a partir de
@@ -301,40 +305,21 @@ function calcularInstituicoesFaltantes(
 }
 
 /**
- * Chaves pendentes de vínculo (data-model.md: `alvo_id = null AND
- * fora_da_carteira = false AND reserva_emergencia = false AND
- * ignorar_no_import = false`, ou sem registro algum). `reserva_emergencia =
- * true` e `ignorar_no_import = true` são estados RESOLVIDOS — não contam
- * como pendência nem bloqueiam a calculadora (`ignorar_no_import` é checado
- * com a MESMA prioridade de `mapeamento-service.listarVinculos`, antes de
- * fora_da_carteira/reserva_emergencia/alvo_id; cópia intencional de
- * aporte-service.listarPendenciasDaSessao — ver nota lá sobre manter os dois
- * locais idênticos).
+ * Pendências após confirmar um import — derivadas da regra ÚNICA
+ * (`carregarStatusItens().pendencias`, feature 004 FR-003). `chavesCsv` são as
+ * chaves CSV pendentes presentes na sessão recém-confirmada; `total` é o
+ * conjunto único completo (CSV da sessão vigente + posições manuais ativas).
  */
-async function listarPendenciasDaSessao(sessaoId: string): Promise<string[]> {
+async function listarPendenciasPosImport(sessaoId: string): Promise<{ chavesCsv: string[]; total: number }> {
+  const { pendencias } = await carregarStatusItens();
   const posicoes = await prisma.posicao.findMany({
     where: { sessao_import_id: sessaoId },
     select: { chave_export: true },
     distinct: ["chave_export"],
   });
-  const chaves = posicoes.map((p) => p.chave_export);
-  if (chaves.length === 0) return [];
-
-  const mapeamentos = await prisma.ativo_mapeado.findMany({
-    where: { chave_export: { in: chaves } },
-  });
-  const mapaPorChave = new Map(mapeamentos.map((m) => [m.chave_export, m]));
-
-  return chaves.filter((chave) => {
-    const mapeamento = mapaPorChave.get(chave);
-    return (
-      !mapeamento ||
-      (!mapeamento.ignorar_no_import &&
-        mapeamento.alvo_id === null &&
-        !mapeamento.fora_da_carteira &&
-        !mapeamento.reserva_emergencia)
-    );
-  });
+  const naSessao = new Set(posicoes.map((p) => p.chave_export));
+  const chavesCsv = pendencias.filter((p) => p.origem === "CSV" && naSessao.has(p.chave)).map((p) => p.chave);
+  return { chavesCsv, total: pendencias.length };
 }
 
 /**
@@ -848,12 +833,13 @@ export async function confirmarImport(
     return novaSessao.id;
   });
 
-  const pendenciasVinculo = await listarPendenciasDaSessao(sessaoId);
+  const { chavesCsv: pendenciasVinculo, total: qtdPendenciasTotal } = await listarPendenciasPosImport(sessaoId);
 
   return {
     ok: true,
     sessaoId,
     pendenciasVinculo,
+    qtdPendenciasTotal,
     incrementosAmbiguosNaoAlocadosCentavos: 0,
   };
 }

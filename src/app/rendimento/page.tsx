@@ -39,6 +39,7 @@ import {
   SecaoTagsEAlvos,
 } from "@/components/rendimento/secoes";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 
@@ -113,11 +114,14 @@ function Conteudo({ dados }: { dados: RendimentoOutput }) {
       <Card>
         <CardHeader>
           <CardTitle>Rendimento consolidado</CardTitle>
-          <CardDescription>
-            Nenhum import confirmado ainda — importe os CSVs do mês para começar a
-            acompanhar o rendimento da carteira.
-          </CardDescription>
         </CardHeader>
+        <CardContent>
+          <EmptyState
+            titulo="Nenhum import confirmado ainda"
+            descricao="Importe os CSVs do mês para começar a acompanhar o rendimento da carteira."
+            acao={{ rotulo: "Ir para Import", href: "/import" }}
+          />
+        </CardContent>
       </Card>
     );
   }

@@ -6,7 +6,7 @@
  * confirmação de "Ignorar", busca/filtro e validações de toast do pendente.
  * Sem regra de negócio aqui (UI não calcula).
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const m = vi.hoisted(() => ({
@@ -62,6 +62,8 @@ function setup(vinc: Obj = {}, man: Obj = {}) {
       foraDaCarteira: [],
       reservaEmergencia: [],
       ignorados: [],
+      statusPorChave: {},
+      sugestoes: {},
       ...vinc,
     },
   });
@@ -83,7 +85,10 @@ const vinculado = (chaveExport: string, alvoId: string, nomeAlvo: string) => ({
   valorAtualCentavos: 100,
 });
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.localStorage.clear();
+});
 afterEach(cleanup);
 
 async function pronto() {
@@ -108,11 +113,13 @@ describe("VinculosPage — faixa de pendências", () => {
 });
 
 describe("VinculosPage — ação Ignorar", () => {
+  const ign = (chave: string) => new RegExp(`^Ignorar .*: ${chave}$`);
+
   it("pendente CSV tem Ignorar; pendente manual não", async () => {
     setup({ pendentes: [csv("CSV1")] }, { pendentes: [manual("m1", "MAN1")] });
     await pronto();
-    expect(screen.getAllByRole("button", { name: /^Ignorar CSV1/ })).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: /^Ignorar MAN1/ })).toBeNull();
+    expect(screen.getAllByRole("button", { name: ign("CSV1") })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: ign("MAN1") })).toBeNull();
     expect(screen.getAllByText("Manual", { selector: "span" }).length).toBeGreaterThan(0);
   });
 
@@ -123,33 +130,27 @@ describe("VinculosPage — ação Ignorar", () => {
       reservaEmergencia: [csv("RES1")],
     });
     await pronto();
-    expect(screen.queryByRole("button", { name: /^Ignorar RES1/ })).toBeNull();
-    expect(screen.getByRole("button", { name: /^Ignorar FOR1/, hidden: true })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^Ignorar VIN1/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: ign("RES1"), hidden: true })).toBeNull();
+    expect(screen.getByRole("button", { name: ign("FOR1"), hidden: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: ign("VIN1"), hidden: true })).toBeTruthy();
   });
 
-  it("Ignorar abre o Dialog e só chama vincularAtivo após Confirmar", async () => {
+  it("Ignorar age direto (sem Dialog) e oferece toast com Desfazer", async () => {
     setup({ pendentes: [csv("CSV1")] });
+    m.vincularAtivo.mockResolvedValue({
+      ok: true,
+      data: { ignorarNoImport: true, snapshot: [{ chave: "CSV1" }] },
+    });
     await pronto();
-    fireEvent.click(screen.getByRole("button", { name: /^Ignorar CSV1/ }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Ignorar ativo?")).toBeTruthy();
-    expect(m.vincularAtivo).not.toHaveBeenCalled();
-
-    fireEvent.click(within(dialog).getByRole("button", { name: "Confirmar" }));
+    fireEvent.click(screen.getByRole("button", { name: ign("CSV1") }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() =>
       expect(m.vincularAtivo).toHaveBeenCalledWith({ chaveExport: "CSV1", ignorarNoImport: true }),
     );
-  });
-
-  it("Cancelar no Dialog não chama vincularAtivo", async () => {
-    setup({ pendentes: [csv("CSV1")] });
-    await pronto();
-    fireEvent.click(screen.getByRole("button", { name: /^Ignorar CSV1/ }));
-    const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancelar" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(m.vincularAtivo).not.toHaveBeenCalled();
+    await waitFor(() => expect(m.toastSuccess).toHaveBeenCalled());
+    const [msg, opts] = m.toastSuccess.mock.calls[0];
+    expect(msg).toContain("ignorado");
+    expect(opts.action.label).toBe("Desfazer");
   });
 });
 

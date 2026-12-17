@@ -18,15 +18,29 @@ import { useSortableRows } from "@/hooks/use-sortable-rows";
 import type { IgnoradoRow } from "@/services/mapeamento-service";
 
 import { RotuloAtivo } from "./celulas";
+import { chaveLinha } from "./tipos";
 
 interface TabelaIgnoradosProps {
   linhas: IgnoradoRow[];
   filtrando: boolean;
+  /** Rótulo do status único por chave (vem do serviço). */
+  statusPorChave?: Record<string, { rotuloStatus: string }>;
+  /** Chave de linha em salvamento (`csv:<chave>`), para desabilitar o botão. */
+  salvandoChave?: string | null;
+  /** Volta o ativo para pendente de vínculo. */
+  onDesfazer: (chaveExport: string) => void;
   /** Zera busca e filtro de origem (botão do estado vazio por filtro). */
   onLimparFiltro?: () => void;
 }
 
-export function TabelaIgnorados({ linhas, filtrando, onLimparFiltro }: TabelaIgnoradosProps) {
+export function TabelaIgnorados({
+  linhas,
+  filtrando,
+  statusPorChave,
+  salvandoChave,
+  onDesfazer,
+  onLimparFiltro,
+}: TabelaIgnoradosProps) {
   const ordenados = useSortableRows(linhas, {
     chaveExport: (i) => i.chaveExport,
     valorAtualCentavos: (i) => i.valorAtualCentavos,
@@ -49,12 +63,13 @@ export function TabelaIgnorados({ linhas, filtrando, onLimparFiltro }: TabelaIgn
   }
 
   return (
-    <Table className="table-fixed min-w-[56rem]">
+    <Table className="table-fixed min-w-[64rem]">
       <colgroup>
         <col />
         <col className="w-48" />
         <col className="w-64" />
         <col className="w-64" />
+        <col className="w-40" />
       </colgroup>
       <TableHeader>
         <TableRow>
@@ -78,13 +93,18 @@ export function TabelaIgnorados({ linhas, filtrando, onLimparFiltro }: TabelaIgn
             Alvo
           </SortableTableHead>
           <TableHead>Posição manual</TableHead>
+          <TableHead>Ações</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         {ordenados.sortedRows.map((i) => (
           <TableRow key={i.chaveExport}>
             <TableCell className="max-w-64 whitespace-normal">
-              <RotuloAtivo rotulo={i.chaveExport} manual={false} />
+              <RotuloAtivo
+                rotulo={i.chaveExport}
+                manual={false}
+                rotuloStatus={statusPorChave?.[i.chaveExport]?.rotuloStatus}
+              />
             </TableCell>
             <TableCell className="text-right tabular-nums">
               {formatCentavosParaReais(i.valorAtualCentavos)}
@@ -110,6 +130,17 @@ export function TabelaIgnorados({ linhas, filtrando, onLimparFiltro }: TabelaIgn
               ) : (
                 <span className="text-sm text-muted-foreground">Já cadastrada</span>
               )}
+            </TableCell>
+            <TableCell>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={salvandoChave === chaveLinha("csv", i.chaveExport)}
+                title="Volta o ativo para pendente de vínculo; ele passa a ser lido do export novamente."
+                onClick={() => onDesfazer(i.chaveExport)}
+              >
+                Desfazer ignorar
+              </Button>
             </TableCell>
           </TableRow>
         ))}

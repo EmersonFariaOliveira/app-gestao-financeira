@@ -10,14 +10,57 @@ export function BadgeManual() {
   );
 }
 
-/** Nome do ativo com até 2 linhas (nome completo no title) e badge de origem. */
-export function RotuloAtivo({ rotulo, manual }: { rotulo: string; manual: boolean }) {
+/** Rótulo do status único vindo do serviço (nunca derivado aqui). */
+export function BadgeStatus({ rotulo }: { rotulo: string | undefined }) {
+  if (!rotulo) return null;
   return (
-    <div className="flex items-start gap-1.5">
+    <span
+      data-testid="status-ativo"
+      className="inline-flex shrink-0 items-center rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground"
+    >
+      {rotulo}
+    </span>
+  );
+}
+
+/** Checkbox nativo de seleção para ações em lote. */
+export function CheckboxSelecao({
+  rotulo,
+  marcado,
+  onChange,
+}: {
+  rotulo: string;
+  marcado: boolean;
+  onChange: (marcado: boolean) => void;
+}) {
+  return (
+    <input
+      type="checkbox"
+      aria-label={`Selecionar ${rotulo}`}
+      className="size-4 align-middle"
+      checked={marcado}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+  );
+}
+
+/** Nome do ativo com até 2 linhas (nome completo no title), badge de origem e status único. */
+export function RotuloAtivo({
+  rotulo,
+  manual,
+  rotuloStatus,
+}: {
+  rotulo: string;
+  manual: boolean;
+  rotuloStatus?: string;
+}) {
+  return (
+    <div className="flex flex-wrap items-start gap-1.5">
       <span className="line-clamp-2 break-words" title={rotulo}>
         {rotulo}
       </span>
       {manual && <BadgeManual />}
+      <BadgeStatus rotulo={rotuloStatus} />
     </div>
   );
 }

@@ -21,6 +21,8 @@ import {
   type DadosHistoricoOutput,
 } from "@/services/dashboard-service";
 
+import { carregarPainel as carregarPainelService, type PainelOutput } from "@/services/painel-service";
+
 export type ActionResult<T> =
   | { ok: true; data: T }
   | { ok: false; erro: string; detalhes?: unknown };
@@ -45,6 +47,16 @@ export async function dadosDashboard(): Promise<ActionResult<DadosDashboardOutpu
 export async function dadosHistorico(): Promise<ActionResult<DadosHistoricoOutput>> {
   try {
     const data = await dadosHistoricoService();
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Painel do Dashboard (feature 004): checklist, avisos de consistência, base de cálculo e "atenção agora". */
+export async function carregarPainel(): Promise<ActionResult<PainelOutput>> {
+  try {
+    const data = await carregarPainelService();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };

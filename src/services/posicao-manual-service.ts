@@ -1,4 +1,17 @@
 import { prisma } from "@/db/client";
+import {
+  derivarStatus,
+  ROTULO_STATUS,
+  type MotivoPendencia,
+  type StatusAtivo,
+} from "@/core/status/status-ativo";
+import {
+  definirEstadoManual,
+  ESTADO_FORA,
+  ESTADO_RESERVA,
+  estadoVinculoAlvo,
+  type SnapshotEstadoVinculo,
+} from "@/services/mapeamento-service";
 
 // Serviço de posições manuais (T007, feature 002-posicoes-manuais-ajustes):
 // fonte da verdade para CRUD-sem-D de `posicao_manual` e criação do
@@ -203,6 +216,31 @@ export interface VinculoPosicaoManualAtualizado {
   nomeAlvo: string | null;
   foraDaCarteira: boolean;
   reservaEmergencia: boolean;
+  /** Para `restaurarEstadoVinculo` (FR-039a). Em "novoAlvo" o desfazer restaura só o vínculo; o alvo criado permanece. */
+  snapshot: SnapshotEstadoVinculo[];
+}
+
+/**
+ * Status único (feature 004) de uma posição manual ATIVA, pela mesma regra de
+ * `src/core/status` usada em todas as telas. Ordem: FORA → RESERVA →
+ * VINCULADO (alvo aberto) → PENDENTE (inclusive ALVO_ENCERRADO).
+ */
+export function statusDePosicaoManual(p: {
+  alvo_id: string | null;
+  fora_da_carteira: boolean;
+  reserva_emergencia: boolean;
+  alvo?: { vigencia_fim: Date | null; ativo: boolean } | null;
+}): { status: StatusAtivo; rotuloStatus: string; motivo?: MotivoPendencia } {
+  const r = derivarStatus({
+    origem: "MANUAL",
+    temMapeamento: true,
+    ignorar: false,
+    fora: p.fora_da_carteira,
+    reserva: p.reserva_emergencia,
+    alvoId: p.alvo_id,
+    alvoAberto: !!p.alvo && p.alvo.vigencia_fim === null && p.alvo.ativo,
+  });
+  return { status: r.status, rotuloStatus: ROTULO_STATUS[r.status], motivo: r.motivo };
 }
 
 /** Alvo vigente (vigencia_fim = null) por id, ou null se não existir/estiver fechado — mesmo critério de `mapeamento-service.obterAlvoVigentePorId`. */
@@ -227,15 +265,19 @@ export async function vincularPosicaoManual(
     return vincularPosicaoManualNovoAlvo(input.posicaoManualId, input.novoAlvo);
   }
   if ("reservaEmergencia" in input && input.reservaEmergencia) {
-    return marcarPosicaoManualReservaEmergencia(input.posicaoManualId);
+    return marcarPosicaoManualSemAlvo(input.posicaoManualId, ESTADO_RESERVA);
   }
   if ("alvoId" in input) {
     return vincularPosicaoManualAlvoExistente(input.posicaoManualId, input.alvoId);
   }
-  return marcarPosicaoManualForaDaCarteira(input.posicaoManualId);
+  return marcarPosicaoManualSemAlvo(input.posicaoManualId, ESTADO_FORA);
 }
 
-/** Forma `{posicaoManualId, alvoId}` — vincula a um alvo EXISTENTE da vigência aberta. */
+/**
+ * Forma `{posicaoManualId, alvoId}` — vincula a um alvo EXISTENTE da vigência
+ * aberta. Toda mudança de estado reescreve os flags juntos (exclusão mútua;
+ * equivalente manual da regra 1 de `data-model.md`).
+ */
 async function vincularPosicaoManualAlvoExistente(
   posicaoManualId: string,
   alvoId: string,
@@ -247,53 +289,33 @@ async function vincularPosicaoManualAlvoExistente(
     );
   }
 
-  const posicaoManual = await prisma.posicao_manual.update({
-    where: { id: posicaoManualId },
-    data: { alvo_id: alvo.id, fora_da_carteira: false, reserva_emergencia: false },
-  });
+  const snapshot = await prisma.$transaction((tx) =>
+    definirEstadoManual(tx, { posicaoManualId }, estadoVinculoAlvo(alvo.id)),
+  );
 
   return {
-    posicaoManualId: posicaoManual.id,
+    posicaoManualId,
     alvoId: alvo.id,
     nomeAlvo: alvo.nome,
     foraDaCarteira: false,
     reservaEmergencia: false,
+    snapshot: [snapshot],
   };
 }
 
-/** Forma `{posicaoManualId, foraDaCarteira: true}` — marca fora-da-carteira, zerando alvo_id e reserva_emergencia. */
-async function marcarPosicaoManualForaDaCarteira(
+/** Formas `{foraDaCarteira: true}` / `{reservaEmergencia: true}` — estados sem alvo, zerando os demais flags. */
+async function marcarPosicaoManualSemAlvo(
   posicaoManualId: string,
+  estado: typeof ESTADO_FORA,
 ): Promise<VinculoPosicaoManualAtualizado> {
-  const posicaoManual = await prisma.posicao_manual.update({
-    where: { id: posicaoManualId },
-    data: { alvo_id: null, fora_da_carteira: true, reserva_emergencia: false },
-  });
-
+  const snapshot = await prisma.$transaction((tx) => definirEstadoManual(tx, { posicaoManualId }, estado));
   return {
-    posicaoManualId: posicaoManual.id,
+    posicaoManualId,
     alvoId: null,
     nomeAlvo: null,
-    foraDaCarteira: true,
-    reservaEmergencia: false,
-  };
-}
-
-/** Forma `{posicaoManualId, reservaEmergencia: true}` — marca reserva de emergência, zerando alvo_id e fora_da_carteira. */
-async function marcarPosicaoManualReservaEmergencia(
-  posicaoManualId: string,
-): Promise<VinculoPosicaoManualAtualizado> {
-  const posicaoManual = await prisma.posicao_manual.update({
-    where: { id: posicaoManualId },
-    data: { alvo_id: null, fora_da_carteira: false, reserva_emergencia: true },
-  });
-
-  return {
-    posicaoManualId: posicaoManual.id,
-    alvoId: null,
-    nomeAlvo: null,
-    foraDaCarteira: false,
-    reservaEmergencia: true,
+    foraDaCarteira: estado.foraDaCarteira,
+    reservaEmergencia: estado.reservaEmergencia,
+    snapshot: [snapshot],
   };
 }
 
@@ -316,22 +338,25 @@ async function vincularPosicaoManualNovoAlvo(
       },
     });
 
-    const posicaoManual = await tx.posicao_manual.update({
-      where: { id: posicaoManualId },
-      data: { alvo_id: alvo.id, fora_da_carteira: false, reserva_emergencia: false },
-    });
+    const snapshot = await definirEstadoManual(tx, { posicaoManualId }, estadoVinculoAlvo(alvo.id));
 
     return {
-      posicaoManualId: posicaoManual.id,
+      posicaoManualId,
       alvoId: alvo.id,
       nomeAlvo: alvo.nome,
       foraDaCarteira: false,
       reservaEmergencia: false,
+      snapshot: [snapshot],
     };
   });
 }
 
 export interface PosicaoManualParaVinculo {
+  /** Status único (feature 004) e rótulo para exibição. */
+  status: StatusAtivo;
+  rotuloStatus: string;
+  /** Só quando PENDENTE (ex.: ALVO_ENCERRADO). */
+  motivo?: MotivoPendencia;
   posicaoManualId: string;
   chaveManual: string;
   descricao: string;
@@ -386,7 +411,11 @@ export async function listarPosicoesManuaisParaVinculo(): Promise<ListarPosicoes
   }
 
   for (const posicaoManual of posicoes) {
+    const unico = statusDePosicaoManual(posicaoManual);
     const item: PosicaoManualParaVinculo = {
+      status: unico.status,
+      rotuloStatus: unico.rotuloStatus,
+      motivo: unico.motivo,
       posicaoManualId: posicaoManual.id,
       chaveManual: posicaoManual.chave_manual,
       descricao: posicaoManual.descricao,
@@ -396,11 +425,12 @@ export async function listarPosicoesManuaisParaVinculo(): Promise<ListarPosicoes
       valorAtualCentavos: ultimoSnapshotPorPosicao.get(posicaoManual.id)?.valor_atual_centavos ?? null,
     };
 
-    if (posicaoManual.reserva_emergencia) {
-      reservaEmergencia.push(item);
-    } else if (posicaoManual.fora_da_carteira) {
+    // Ordem única de `derivarStatus` (FORA antes de RESERVA).
+    if (unico.status === "FORA_DA_CARTEIRA") {
       foraDaCarteira.push(item);
-    } else if (posicaoManual.alvo_id !== null) {
+    } else if (unico.status === "RESERVA") {
+      reservaEmergencia.push(item);
+    } else if (unico.status === "VINCULADO") {
       vinculadas.push(item);
     } else {
       pendentes.push(item);
@@ -575,6 +605,10 @@ export async function listarAjustesAtivos(): Promise<AjusteAtivoListItem[]> {
 }
 
 export interface PosicaoManualListItem extends PosicaoManualOutput {
+  /** Status único (feature 004): a UI exibe `rotuloStatus` (fim do "Pendente" indevido). */
+  status: StatusAtivo;
+  rotuloStatus: string;
+  motivoStatus?: MotivoPendencia;
   /** `null` quando pendente/fora-da-carteira/reserva-de-emergência (`alvo_id = null`). */
   nomeAlvo: string | null;
   /** Último snapshot conhecido (qualquer sessão) — `null` se a posição nunca teve `posicao_manual_valor` (sem sessão VIGENTE no cadastro). */
@@ -616,8 +650,12 @@ export async function listarPosicoesManuaisAtivas(): Promise<PosicaoManualListIt
 
   return posicoes.map((posicaoManual) => {
     const snapshot = ultimoSnapshotPorPosicao.get(posicaoManual.id);
+    const unico = statusDePosicaoManual(posicaoManual);
     return {
       ...paraOutput(posicaoManual),
+      status: unico.status,
+      rotuloStatus: unico.rotuloStatus,
+      motivoStatus: unico.motivo,
       nomeAlvo: posicaoManual.alvo?.nome ?? null,
       valorInvestidoCentavos: snapshot?.valor_investido_centavos ?? null,
       valorAtualCentavos: snapshot?.valor_atual_centavos ?? null,

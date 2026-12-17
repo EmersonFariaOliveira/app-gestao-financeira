@@ -30,6 +30,9 @@ const vincularPosicaoManualMock = vi.fn();
 const listarPosicoesManuaisParaVinculoMock = vi.fn();
 const atualizarValoresPosicaoManualMock = vi.fn();
 
+// revalidatePath exige o runtime do Next; aqui só interessa que seja chamado sem lançar.
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+
 vi.mock("@/services/posicao-manual-service", () => ({
   criarPosicaoManual: criarPosicaoManualMock,
   editarPosicaoManual: editarPosicaoManualMock,

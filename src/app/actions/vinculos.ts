@@ -21,12 +21,21 @@
  * `qtdAtivosMapeados` etc.) ao mínimo necessário para popular o dropdown de
  * "vincular a alvo existente" da tela 6.3.
  */
+import { revalidatePath } from "next/cache";
+
 import {
-  contarPendencias as contarPendenciasService,
+  confirmarSugestoes as confirmarSugestoesService,
+  desfazerIgnorar as desfazerIgnorarService,
+  marcarEmLote as marcarEmLoteService,
+  restaurarEstadoVinculo as restaurarEstadoVinculoService,
   listarVinculos as listarVinculosService,
   vincularAtivo as vincularAtivoService,
+  type ConfirmarSugestoesOutput,
   type IgnoradoRow,
   type ListarVinculosOutput,
+  type MarcarEmLoteInput,
+  type MarcarEmLoteOutput,
+  type SnapshotEstadoVinculo,
   type VinculoAtualizado,
   type VincularAtivoInput,
 } from "@/services/mapeamento-service";
@@ -38,6 +47,14 @@ export type ActionResult<T> =
   | { ok: true; data: T }
   | { ok: false; erro: string; detalhes?: unknown };
 
+/** Mudança de vínculo afeta status/totais de várias telas: revalida a própria, o painel e o layout (feature 004). */
+function revalidarTelas(): void {
+  revalidatePath("/vinculos");
+  revalidatePath("/posicoes-manuais");
+  revalidatePath("/");
+  revalidatePath("/", "layout");
+}
+
 /** Mensagens de erro do serviço já são amigáveis (pt-BR) — apenas evita vazar stack trace de exceções não previstas. */
 function mensagemDeErro(erro: unknown): string {
   if (erro instanceof Error) return erro.message;
@@ -47,15 +64,6 @@ function mensagemDeErro(erro: unknown): string {
 export async function listarVinculos(): Promise<ActionResult<ListarVinculosOutput>> {
   try {
     const data = await listarVinculosService();
-    return { ok: true, data };
-  } catch (erro) {
-    return { ok: false, erro: mensagemDeErro(erro) };
-  }
-}
-
-export async function contarPendencias(): Promise<ActionResult<number>> {
-  try {
-    const data = await contarPendenciasService();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };
@@ -130,6 +138,71 @@ export async function vincularAtivo(
 
   try {
     const data = await vincularAtivoService(input);
+    revalidarTelas();
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** "Desfazer ignorar" (FR-024): devolve o ativo ignorado a pendente. */
+export async function desfazerIgnorar(
+  chaveExport: string,
+): Promise<ActionResult<VinculoAtualizado>> {
+  if (typeof chaveExport !== "string" || !chaveExport.trim()) {
+    return { ok: false, erro: "chaveExport é obrigatória." };
+  }
+  try {
+    const data = await desfazerIgnorarService(chaveExport);
+    revalidarTelas();
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Confirma a sugestão principal das chaves informadas (FR-027). */
+export async function confirmarSugestoes(
+  chaves: string[],
+): Promise<ActionResult<ConfirmarSugestoesOutput>> {
+  if (!Array.isArray(chaves) || chaves.length === 0) {
+    return { ok: false, erro: "Selecione ao menos um ativo com sugestão." };
+  }
+  try {
+    const data = await confirmarSugestoesService(chaves);
+    revalidarTelas();
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Marca vários ativos (CSV/manual) como fora da carteira ou reserva, numa transação (FR-028). */
+export async function marcarEmLote(
+  input: MarcarEmLoteInput,
+): Promise<ActionResult<MarcarEmLoteOutput>> {
+  if (!input || !Array.isArray(input.chaves) || input.chaves.length === 0) {
+    return { ok: false, erro: "Selecione ao menos um ativo." };
+  }
+  try {
+    const data = await marcarEmLoteService(input);
+    revalidarTelas();
+    return { ok: true, data };
+  } catch (erro) {
+    return { ok: false, erro: mensagemDeErro(erro) };
+  }
+}
+
+/** Desfaz uma mudança de estado a partir do snapshot; falha com erro claro se o estado mudou. */
+export async function restaurarEstadoVinculo(
+  snapshot: SnapshotEstadoVinculo[],
+): Promise<ActionResult<{ restaurados: number }>> {
+  if (!Array.isArray(snapshot) || snapshot.length === 0) {
+    return { ok: false, erro: "Nada a desfazer." };
+  }
+  try {
+    const data = await restaurarEstadoVinculoService(snapshot);
+    revalidarTelas();
     return { ok: true, data };
   } catch (erro) {
     return { ok: false, erro: mensagemDeErro(erro) };

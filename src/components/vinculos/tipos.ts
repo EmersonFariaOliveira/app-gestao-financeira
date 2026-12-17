@@ -7,7 +7,19 @@ import type { AlvoParaDropdown } from "@/app/actions/vinculos";
 export type Origem = "csv" | "manual";
 export type ModoResolucao = "existente" | "novo" | "fora" | "reserva";
 
-// Mesmo texto usado na nota de ajuda, no diálogo de confirmação e nos title.
+/** FR-039: desfazer um vínculo "novo alvo" não remove o alvo criado. */
+export const DESCRICAO_DESFAZER_NOVO_ALVO =
+  "Desfazer restaura o vínculo; o alvo criado continua na carteira alvo e pode ser removido em Carteira alvo.";
+
+/** Duração do toast com "Desfazer" (spec US8). */
+export const DURACAO_TOAST_DESFAZER_MS = 8000;
+
+/** Rótulo acessível/visível do botão Ignorar (ativo do CSV). */
+export function rotuloIgnorar(rotulo: string): string {
+  return `Ignorar (substituído por posição manual): ${rotulo}`;
+}
+
+// Mesmo texto usado na nota de ajuda e nos title do botão Ignorar.
 export const AVISO_IGNORAR =
   'Este valor deixa de ser lido do export em imports futuros. Cadastre a posição manual correspondente em seguida, na tela "Posições manuais".';
 
@@ -51,6 +63,8 @@ export function formInicial(alvos: AlvoParaDropdown[]): FormPendente {
 /** Linha unificada CSV + posição manual das categorias resolvidas. */
 export interface LinhaCategoria extends RefLinha {
   valorAtualCentavos: number | null;
+  /** Rótulo do status único (vem do serviço). */
+  rotuloStatus?: string;
   /** Só em Vinculados. */
   alvoId?: string;
   nomeAlvo?: string;

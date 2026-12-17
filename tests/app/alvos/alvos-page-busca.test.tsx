@@ -3,9 +3,9 @@
  * tests/app/alvos/alvos-page-busca.test.tsx — busca por nome no card "Alvos
  * vigentes" (`src/app/alvos/page.tsx`): filtro case-insensitive, ignora
  * acentos, busca vazia mostra tudo, contagem "X de N", mensagem de nenhum
- * resultado, linha em edição permanece visível e interação com ordenação.
+ * resultado, interação com ordenação.
  *
- * `@/app/actions/alvos` é MOCKADO (mesmo padrão de alvos-page-edicao-inline).
+ * `@/app/actions/alvos` é MOCKADO .
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -23,6 +23,18 @@ vi.mock("@/app/actions/alvos", () => ({
   salvarAlvo: salvarAlvoMock,
   removerAlvo: removerAlvoMock,
   novaVigencia: novaVigenciaMock,
+  listarCategorias: vi.fn().mockResolvedValue({ ok: true, data: [] }),
+  listarVigencias: vi.fn().mockResolvedValue({ ok: true, data: [] }),
+  consequenciaRemocao: vi.fn().mockResolvedValue({
+    ok: true,
+    data: { mensagem: "Sem consequências.", bloqueado: false },
+  }),
+  reativarAlvo: vi.fn(),
+  unificarCategorias: vi.fn(),
+  compararVigencias: vi.fn(),
+  desfazerUltimaVigencia: vi.fn(),
+  previsualizarEdicaoLote: vi.fn(),
+  abrirVigenciaEmLote: vi.fn(),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -39,6 +51,9 @@ function alvo(id: string, nome: string, bps: number): AlvoComContagemDto {
     ativo: true,
     criadoEm: new Date("2026-01-01"),
     qtdAtivosMapeados: 1,
+    qtdVinculados: 1,
+    qtdManuais: 0,
+    contagemIncluiManuais: true,
   };
 }
 
@@ -63,7 +78,7 @@ afterEach(() => cleanup());
 
 async function renderPronta() {
   render(<AlvosPage />);
-  await screen.findByText("Exterior");
+  await screen.findAllByText("Exterior");
 }
 
 function buscar(texto: string) {
@@ -76,8 +91,7 @@ function nomesNaTabela(): string[] {
     .queryAllByRole("row")
     .slice(1)
     .map((r) => {
-      const input = within(r).queryByLabelText("Nome do alvo") as HTMLInputElement | null;
-      return input ? input.value : (r.querySelector("td")?.textContent ?? "");
+      return r.querySelector("td")?.textContent ?? "";
     });
 }
 
@@ -143,42 +157,11 @@ describe("busca por nome em Alvos vigentes", () => {
     listarAlvosMock.mockResolvedValue({ ok: true, data: dados([]) });
     render(<AlvosPage />);
     expect(
-      await screen.findByText("Nenhum alvo cadastrado ainda — crie o primeiro acima."),
+      await screen.findByText("Nenhum alvo cadastrado"),
     ).toBeTruthy();
     buscar("qualquer");
-    expect(screen.getByText("Nenhum alvo cadastrado ainda — crie o primeiro acima.")).toBeTruthy();
+    expect(screen.getByText("Nenhum alvo cadastrado")).toBeTruthy();
     expect(screen.queryByText("Nenhum alvo corresponde à busca.")).toBeNull();
-  });
-
-  it("a linha em edição continua visível mesmo que não case com a busca", async () => {
-    await renderPronta();
-    const linhaExt = screen.getByText("Exterior").closest("tr") as HTMLElement;
-    fireEvent.click(within(linhaExt).getByRole("button", { name: "Editar" }));
-    buscar("renda");
-    const nomes = nomesNaTabela();
-    expect(nomes).toHaveLength(2);
-    expect(nomes).toContain("Exterior");
-    expect(nomes).toContain("Renda Fixa");
-    expect(screen.getByLabelText("Nome do alvo")).toBeTruthy();
-    expect(screen.getByText("2 de 4 alvo(s) nesta vigência.")).toBeTruthy();
-  });
-
-  it("busca sem resultados com linha em edição ainda exibe a linha editada", async () => {
-    await renderPronta();
-    const linhaExt = screen.getByText("Exterior").closest("tr") as HTMLElement;
-    fireEvent.click(within(linhaExt).getByRole("button", { name: "Editar" }));
-    buscar("zzz");
-    expect(nomesNaTabela()).toEqual(["Exterior"]);
-    expect(screen.queryByText("Nenhum alvo corresponde à busca.")).toBeNull();
-  });
-
-  it("após cancelar a edição, a linha não-correspondente some", async () => {
-    await renderPronta();
-    const linhaExt = screen.getByText("Exterior").closest("tr") as HTMLElement;
-    fireEvent.click(within(linhaExt).getByRole("button", { name: "Editar" }));
-    buscar("renda");
-    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
-    expect(nomesNaTabela()).toEqual(["Renda Fixa"]);
   });
 
   it("ordenação se aplica ao subconjunto filtrado e persiste ao mudar a busca", async () => {
@@ -199,7 +182,7 @@ describe("busca por nome em Alvos vigentes", () => {
     removerAlvoMock.mockResolvedValue({ ok: true, data: dados([ACOES, EXT, RENDA]) });
     await renderPronta();
     buscar("acoes");
-    const linhaEua = screen.getByText("AÇÕES EUA").closest("tr") as HTMLElement;
+    const linhaEua = screen.getAllByText("AÇÕES EUA").find((e) => e.closest("tr"))!.closest("tr") as HTMLElement;
     fireEvent.click(within(linhaEua).getByRole("button", { name: "Remover" }));
     fireEvent.click(await screen.findByRole("button", { name: "Confirmar remoção" }));
     await waitFor(() => expect(screen.getByText("1 de 3 alvo(s) nesta vigência.")).toBeTruthy());
